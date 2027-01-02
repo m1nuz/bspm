@@ -1440,6 +1440,39 @@ def assert_package_registry_validation(bspm: Path, workspace: Path) -> None:
     )
 
 
+def assert_clang_header_units(bspm: Path, workspace: Path, toolchain: Toolchain, level: Level) -> None:
+    for header in ("cstdio", "detail/message header.hpp"):
+        fixture = copy_fixture("header-unit", workspace, suffix=f"-{Path(header).stem}")
+        if header != "cstdio":
+            custom = fixture / "include" / header
+            custom.parent.mkdir(parents=True)
+            custom.write_text('inline const char* message() { return "header-unit: ok"; }\n')
+            (fixture / "main.cpp").write_text(
+                f'import <{header}>;\n#include <cstdio>\nint main() {{ std::puts(message()); }}\n'
+            )
+        options = ["--include", "include"] if header != "cstdio" else []
+        build = build_command(bspm, toolchain, fixture, *options, "-v")
+        planned = run([*build, "--dry-run"]).stdout
+        pcm = f".cache/{header}.pcm"
+        reference = f"-fmodule-file={pcm}"
+        expect(reference in planned, f"Clang must import {pcm} in the dry run")
+        run([bspm, "compile-commands", fixture, "-c", toolchain.bspm_selector, *options])
+        entries = json.loads((fixture / "compile_commands.json").read_text())
+        expect(reference in entries[0]["command"], f"compiler database must reference {pcm}")
+        if level == "core":
+            continue
+
+        run(build)
+        artifact = fixture / "build" / toolchain.profile / pcm
+        expect(artifact.is_file(), f"Clang must write {pcm}")
+        expect(run([bspm, "run", fixture]).stdout.strip() == "header-unit: ok", f"run the {header} importer")
+        expect("command:" not in run(build).stdout, f"reuse the unchanged {header} unit and importer")
+        artifact.unlink()
+        rebuilt = run(build)
+        expect(artifact.is_file() and "up to date: main.cpp" not in rebuilt.stdout,
+               f"restore the missing {header} unit and rebuild its importer")
+
+
 def assert_gcc_header_unit_incremental_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     fixture = copy_fixture("header-unit", workspace)
     run(build_command(bspm, toolchain, fixture))
@@ -2146,6 +2179,8 @@ def main() -> int:
         assert_lock_migration(bspm, workspace)
         assert_git_lock_migration(bspm, workspace, toolchain)
         assert_dry_run_plans(bspm, workspace, toolchain)
+        if toolchain.name == "clang":
+            assert_clang_header_units(bspm, workspace, toolchain, level)
         assert_shared_target_paths(bspm, workspace, toolchain)
         assert_object_paths(bspm, workspace, toolchain, level)
         assert_semantic_version_resolution(bspm, workspace)

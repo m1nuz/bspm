@@ -1921,6 +1921,12 @@ auto clang_module_pcm_path(std::string_view module_name) -> fs::path {
     return artifact_name;
 }
 
+auto clang_header_pcm_path(std::string_view header) -> fs::path {
+    auto path = fs::path { ".cache" } / header;
+    path += ".pcm";
+    return path;
+}
+
 auto msvc_module_ifc_path(std::string_view module_name) -> fs::path;
 
 auto gcc_module_gcm_path(std::string_view module_name) -> fs::path {
@@ -2734,8 +2740,7 @@ auto append_header_unit_inputs(std::vector<fs::path>& inputs, const Context& con
         }
     } else if (context.compiler == Compiler::Clang) {
         for (const auto& header : unit.imports) {
-            fs::path header_path { header };
-            inputs.push_back((fs::path { ".cache" } / header_path).replace_extension(".pcm"));
+            inputs.push_back(clang_header_pcm_path(header));
         }
     } else if (context.compiler == Compiler::MSVC) {
         for (const auto& header : unit.imports) {
@@ -2811,11 +2816,8 @@ auto link_outputs(const Context& context) -> std::vector<fs::path> {
 
 auto append_clang_unit_import_args(
     std::vector<std::string>& args, const Context& context, const CompileUnit& unit, std::size_t unit_index) -> void {
-    for (const auto& imported_module : unit.imports) {
-        std::string module_file;
-        std::format_to(std::back_inserter(module_file), "-fmodule-file=\"{}.pcm\"",
-            (fs::path { ".cache" } / imported_module).string());
-        args.push_back(module_file);
+    for (const auto& header : unit.imports) {
+        args.push_back(quote_arg("-fmodule-file=" + clang_header_pcm_path(header).generic_string()));
     }
 
     for (const auto& imported_std_module : ordered_std_module_references(unit.std_module_imports)) {
@@ -3256,8 +3258,7 @@ auto build_command(Context& context, fs::path dir, bool rebuild = false) -> bool
                     return false;
                 }
             } else if (context.compiler == Compiler::Clang) {
-                fs::path header_path { header };
-                auto output_path = (fs::path { ".cache" } / header_path).replace_extension(".pcm");
+                const auto output_path = clang_header_pcm_path(header);
                 if (!ensure_parent_directory(output_path)) {
                     return false;
                 }
@@ -3268,9 +3269,9 @@ auto build_command(Context& context, fs::path dir, bool rebuild = false) -> bool
                 };
                 append_user_compile_args(args, context);
                 args.push_back(std::string { "-xc++-system-header --precompile" });
-                args.push_back(header);
+                args.push_back(path_arg(header));
                 args.push_back(std::string { "-o" });
-                args.push_back(output_path.string());
+                args.push_back(path_arg(output_path));
                 std::array outputs { output_path };
                 std::array<fs::path, 0> inputs {};
 

@@ -28,6 +28,7 @@
 - Offline smoke coverage for registry resolution, source checkout, packaged C++ modules, public includes, compilation databases, and linking.
 
 ### Fixed
+- Fixed Clang header-unit paths on Windows. Precompilation and imports now agree on cache paths for nested headers, spaces and filename extensions.
 - Stopped passing `-fmodules` to ordinary GCC targets so GCC 14 can build the fmt consumer.
 - Kept source extensions in object and dependency filenames so `part.cc` and `part.cpp` can build together, including in published libraries.
 - Isolated the outputs and incremental state of targets sharing a source folder. Cleaning one target preserves its siblings.
