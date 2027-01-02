@@ -1,5 +1,32 @@
 ## Unreleased
 
+## [0.1.0] - First public preview
+
+This preview brings source packages to folder builds and configured
+projects. Run `bspm init hello`, then `bspm add fmt -C hello` to try the
+registry. Commit `bspm.manifest` and `bspm.lock` so another checkout can
+restore the same sources and recipes with `bspm install --locked`.
+
+### Upgrading
+
+- Move requirements from `bspm.deps` into `bspm.manifest` and remove the
+  retired file. Configured targets must declare their package dependencies
+  with `--depends`. Follow the [migration guide](docs/packages.md#check-project-compatibility).
+- Keep the old lock. Verify it against the pinned registry before running
+  `bspm lock --migrate`. Earlier BSPM versions cannot read format 2.
+  Refresh old Git caches with `bspm install --locked` before working offline.
+
+### Known limitations
+
+- Building BSPM needs C++23 library support for `<format>` and `<print>`.
+  The generated program also needs header units. With Clang 20.1.8 and
+  Windows SDK 10.0.26100.0, use `#include <print>` in place of
+  `import <print>;` if the SDK's `wchar.h` fails to precompile.
+- Linux CI covers ordinary compilation and the fmt consumer. Named
+  modules and header units depend on the compiler and standard library.
+- Packages use pinned Git sources. Binary packages, archive sources and
+  source exports containing symbolic links are unsupported.
+
 ### Added
 - An opt-in `--fmt-consumer` smoke test that builds and runs the locked fmt example in the Ubuntu GCC and Clang jobs.
 - A single `bspm.manifest` with package identity, version, optional registry and `require` entries.
@@ -28,6 +55,7 @@
 - Offline smoke coverage for registry resolution, source checkout, packaged C++ modules, public includes, compilation databases, and linking.
 
 ### Fixed
+- Stopped `bspm doctor -c msvc` from reporting a missing `VsDevCmd.bat` when the Visual Studio developer shell is already active.
 - Fixed Clang header-unit paths on Windows. Precompilation and imports now agree on cache paths for nested headers, spaces and filename extensions.
 - Stopped passing `-fmodules` to ordinary GCC targets so GCC 14 can build the fmt consumer.
 - Kept source extensions in object and dependency filenames so `part.cc` and `part.cpp` can build together, including in published libraries.

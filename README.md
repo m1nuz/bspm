@@ -79,6 +79,11 @@ The generated program prints `Hello, world!`. It uses `import <print>;`, so
 your compiler and standard library need header-unit support. Builds default
 to GCC and debug mode; select another compiler with `-c clang++` or `-c msvc`.
 
+If Clang reports a header-unit error in the Windows SDK's `wchar.h`,
+replace `import <print>;` with `#include <print>` in the generated source
+and rebuild. See [module support](docs/usage.md#use-c-modules) and the
+[release notes](CHANGELOG.md) for known limitations.
+
 `init` creates the source file, a manifest with the folder name and version `0.1.0`, and ignore rules:
 
 ```text

@@ -248,7 +248,7 @@ struct PublicFlags {
 struct Context {
     PublicFlags public_flags;
 
-    static constexpr std::string_view version { "0.0.6" };
+    static constexpr std::string_view version { "0.1.0" };
     static constexpr std::string_view name { "bspm" };
 
     using Value = std::variant<uint64_t, double, std::string_view>;
@@ -673,6 +673,8 @@ auto doctor_command(Context& context) -> bool {
 
         if (!context.msvc_dev_cmd.empty()) {
             print_doctor_check("ok", "Visual Studio developer environment", context.msvc_dev_cmd.string());
+        } else if (std::getenv("VSCMD_VER") && !cl_path.empty()) {
+            print_doctor_check("ok", "Visual Studio developer environment", "already active");
         } else {
             print_doctor_check("warn", "Visual Studio developer environment", "VsDevCmd.bat was not found");
         }

@@ -446,6 +446,9 @@ def assert_cli_basics(bspm: Path, toolchain: Toolchain) -> None:
     doctor_result = run([bspm, "doctor", "-c", toolchain.bspm_selector])
     expect("bspm doctor" in doctor_result.stdout, "doctor output should include command title")
     expect("profile:" in doctor_result.stdout, "doctor output should include selected profile")
+    if toolchain.name == "msvc" and os.environ.get("VSCMD_VER"):
+        expect("[ok] Visual Studio developer environment: already active" in doctor_result.stdout,
+               "doctor should recognize the active Visual Studio developer shell")
 
     graph_help_result = run([bspm, "help", "graph"])
     expect("discovered project targets" in graph_help_result.stdout, "graph help should describe graph output")
@@ -487,8 +490,12 @@ def assert_cli_basics(bspm: Path, toolchain: Toolchain) -> None:
     remove_help_result = run([bspm, "help", "remove"])
     expect("prune" in remove_help_result.stdout, "remove help should describe lockfile pruning")
 
-    version_result = run([bspm, "version"])
-    expect(version_result.stdout.startswith("bspm "), "version output should start with 'bspm '")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = next(line for line in changelog.splitlines() if line.startswith("## ["))
+    version = release.split("[", 1)[1].split("]", 1)[0]
+    expected = f"bspm {version}"
+    expect(run([bspm, "version"]).stdout.splitlines() == [expected], f"version must match {release}")
+    expect(help_result.stdout.splitlines()[0] == expected, f"help must start with {expected}")
 
     unknown_result = run([bspm, "unknown-command"], expected=1)
     expect("unknown command" in unknown_result.stdout, "unknown command should be reported")
