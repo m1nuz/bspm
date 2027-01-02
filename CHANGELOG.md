@@ -1,6 +1,8 @@
 ## Unreleased
 
 ### Added
+- A [standalone test report application](examples/test-report/README.md)
+  combines a named module, locked registry packages and two test targets.
 - `bspm graph` identifies the targets that supply [modules across package
   dependencies](docs/packages.md#import-modules-across-packages).
 - [Platform-specific target settings](docs/projects.md#platform-specific-linking)

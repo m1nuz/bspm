@@ -7,6 +7,7 @@ capability. Automated smoke coverage lives separately under `tests/`.
 
 | Example | Demonstrates | Build | Run |
 | --- | --- | --- | --- |
+| [`test-report`](test-report/README.md) | Standalone JSON report CLI with a named module, locked packages and tests | In `examples/test-report`, run `bspm install --locked`, then `bspm build --locked --offline` | `bspm run` and `bspm test --locked --offline` |
 | `simple` | An implicit single-folder project consuming fmt without `bspm.build` | `bspm build examples/simple` | `bspm run examples/simple` |
 | `module-dependencies` | Multiple module interfaces, module dependency sorting, and header-unit imports | `bspm build examples/module-dependencies` | `bspm run examples/module-dependencies` |
 | `header-unit` | Minimal executable with a standard-library header unit | `bspm build examples/header-unit` | `bspm run examples/header-unit` |

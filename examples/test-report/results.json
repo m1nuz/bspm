@@ -1,0 +1,9 @@
+{
+  "suite": "checkout",
+  "slow_ms": 20,
+  "tests": [
+    { "name": "empty cart", "passed": true, "ms": 5 },
+    { "name": "apply discount", "passed": true, "ms": 12 },
+    { "name": "place order", "passed": true, "ms": 25 }
+  ]
+}

@@ -190,6 +190,10 @@ bspm help build
 
 ## Examples
 
+The [test report application](examples/test-report/README.md) combines
+a C++ module, JSON parsing, formatting and logging. Restore its pinned
+packages once, then build and test it offline.
+
 The [example catalog](examples/README.md) lists build and run commands for
 each example, including nested sources, module partitions, libraries,
 configured projects, and registry packages.
