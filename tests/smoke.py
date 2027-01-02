@@ -2654,12 +2654,55 @@ def assert_fmt_consumer(bspm: Path, workspace: Path, toolchain: Toolchain) -> No
     print(f"{toolchain.profile} consumer passed with unchanged lockfile: {result.stdout.strip()}")
 
 
+def assert_test_report(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    project = workspace / "test-report"
+    shutil.copytree(ROOT / "examples/test-report", project, ignore=shutil.ignore_patterns(".bspm", "build"))
+    lock = project / "bspm.lock"
+    pinned = lock.read_bytes()
+    run([bspm, "install", "--locked"], cwd=project)
+    expect(lock.read_bytes() == pinned, "install changed the test-report lockfile")
+
+    # No Git transport is allowed after the single online restore.
+    env = {**os.environ, "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"}
+    flags = ["--locked", "--offline", "-c", toolchain.bspm_selector, "-j", "2", "-v"]
+    build = [bspm, "build", *flags]
+    tests = [bspm, "test", *flags]
+    expected = ["checkout: 3 passed, 0 failed, 1 slow, 42 ms total", "  SLOW  place order (25 ms)"]
+    for repeat in (False, True):
+        output = run(build, cwd=project, env=env).stdout
+        result = run([bspm, "run"], cwd=project, env=env).stdout
+        expect(result.splitlines() == expected, f"unexpected test-report output: {result!r}")
+        suite = run(tests, cwd=project, env=env).stdout
+        for line in ("[pass] stats-tests", "[pass] report-tests", "2 passed, 0 failed"):
+            expect(line in suite.splitlines(), suite)
+        if repeat:
+            expect("command:" not in output, f"unchanged app rebuilt:\n{output}")
+            # Verbose test runs also print the commands that launch the test executables.
+            expect("command:" not in suite.partition("[run]")[0], f"unchanged tests rebuilt:\n{suite}")
+        expect(lock.read_bytes() == pinned, "offline build or tests changed the test-report lockfile")
+
+    # A stale module importer would still accept a duration equal to the threshold.
+    provider = project / "stats/stats.cppm"
+    original = provider.read_text()
+    expect("ms >= slow_ms" in original, "expected the inclusive threshold in report.stats")
+    provider.write_text(original.replace("ms >= slow_ms", "ms > slow_ms"))
+    failed = run(tests, cwd=project, env=env, expected=1).stdout
+    expect("[fail] stats-tests" in failed and "[fail] report-tests" in failed and "0 passed, 2 failed" in failed, failed)
+    provider.write_text(original)
+    recovered = run(tests, cwd=project, env=env).stdout
+    expect("2 passed, 0 failed" in recovered, recovered)
+    expect(lock.read_bytes() == pinned, "module edits changed the test-report lockfile")
+    print(f"{toolchain.profile} test-report passed: offline run, tests, incremental reuse and module invalidation")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run bspm smoke coverage.")
     parser.add_argument("--toolchain", choices=("gcc", "clang", "msvc"), default="gcc")
     parser.add_argument("--level", choices=("core", "full"), default="full")
     parser.add_argument("--fmt-consumer", action="store_true",
                         help="fetch the locked registry and fmt sources, then build and run the configured example")
+    parser.add_argument("--test-report", action="store_true",
+                        help="restore the locked test-report example, then run and test it offline")
     return parser.parse_args()
 
 
@@ -2698,6 +2741,8 @@ def main() -> int:
 
         if args.fmt_consumer:
             assert_fmt_consumer(bspm, workspace, toolchain)
+        if args.test_report:
+            assert_test_report(bspm, workspace, toolchain)
 
         if level == "full":
             assert_simple_binary(bspm, workspace, toolchain)

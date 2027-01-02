@@ -26,8 +26,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Run smoke tests
-        run: python tests/smoke.py --toolchain gcc --level full
+      - name: Run full smoke tests and test-report
+        run: python tests/smoke.py --toolchain gcc --level full --test-report
 
   broad-coverage:
     strategy:
@@ -38,16 +38,19 @@ jobs:
             os: ubuntu-24.04
             toolchain: gcc
             cxx: g++-14
+            consumers: --fmt-consumer
           - name: ubuntu-clang-core
             os: ubuntu-24.04
             toolchain: clang
             cxx: clang++-18
+            consumers: --fmt-consumer --test-report
           - name: windows-clang-full
             os: windows-2022
             toolchain: clang
           - name: windows-msvc-full
             os: windows-2022
             toolchain: msvc
+            consumers: --test-report
 
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -56,7 +59,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Run Linux core tests and the locked fmt consumer
+      - name: Run Linux core tests and locked consumers
         if: runner.os == 'Linux'
         shell: bash
         env:
@@ -74,11 +77,11 @@ jobs:
           "$cc" --version
           echo '#include <version>' | "$driver" -std=c++23 -x c++ -E -dM - |
             grep -E '^#define (_GLIBCXX_RELEASE|__GLIBCXX__|_LIBCPP_VERSION) '
-          python3 tests/smoke.py --toolchain ${{ matrix.toolchain }} --level core --fmt-consumer
+          python3 tests/smoke.py --toolchain ${{ matrix.toolchain }} --level core ${{ matrix.consumers }}
 
       - name: Run full smoke tests with the Windows SDK
         if: runner.os == 'Windows'
         shell: cmd
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
-          python tests\smoke.py --toolchain ${{ matrix.toolchain }} --level full
+          python tests\smoke.py --toolchain ${{ matrix.toolchain }} --level full ${{ matrix.consumers }}

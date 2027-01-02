@@ -241,6 +241,23 @@ with `--locked`, builds offline and checks for `registry-package: 42` and
 an unchanged lockfile. Set `CXX` to select the compiler for BSPM itself.
 The example uses `g++` or `clang++` on `PATH`.
 
+Add `--test-report` to exercise the [standalone application](examples/test-report/README.md).
+The smoke workflow enables it on Windows with GCC and MSVC and on
+Ubuntu with Clang. GCC needs version 15 or newer for this example.
+
+```console
+python tests/smoke.py --toolchain gcc --level full --test-report
+python3 tests/smoke.py --toolchain clang --level core --fmt-consumer --test-report
+python tests/smoke.py --toolchain msvc --level full --test-report
+```
+
+The check copies the project without caches, restores its lock over the
+network once and disables Git transfers for the remaining commands.
+It checks the sample output, both test executables and a second build
+that should reuse every output. It also changes the module's threshold
+in the temporary copy, verifies both tests fail and restores the module
+to verify both pass. The lock must stay unchanged throughout.
+
 The [binary workflow](.github/workflows/binaries.yml) builds both archives
 and tests the downloads on fresh runners. Branch and manual runs produce
 temporary artifacts. Publishing a GitHub release triggers the upload of
