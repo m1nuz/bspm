@@ -247,6 +247,12 @@ Changing a header rebuilds the sources that include it. Changing only
 a linker flag reruns the affected links. Removing a source from a
 static library removes its object from the next archive.
 
+Generated headers also count as inputs when they live in the active
+build directory. For example, if a generator writes
+`build/gcc-debug/generated/config.hpp`, run
+`bspm build --include build/gcc-debug/generated` after generation.
+Regenerate the header after `bspm clean` removes the build directory.
+
 Run `bspm build -v` twice to check which steps BSPM reuses. Switching
 between `-j 1` and `-j 4` preserves reusable results. A dry run prints
 all commands and leaves the state file unchanged. An older state file

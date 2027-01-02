@@ -1500,6 +1500,35 @@ def assert_parallel_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> 
         expect("provider is missing" in missing.stdout, "a stale GCM must not supply a removed module")
 
 
+def assert_generated_headers(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    for jobs in ("1", "2"):
+        fixture = copy_fixture("multi-source", workspace, suffix=f"-generated-{jobs}")
+        (fixture / "value.cpp").write_text('#include "config.hpp"\nint value() { return CONFIG_VALUE; }\n')
+        profile = Path("build") / toolchain.profile
+        include = profile / "generated headers"
+        header = fixture / include / "config.hpp"
+        header.parent.mkdir(parents=True)
+        build = build_command(bspm, toolchain, fixture, "--include", include, "-j", jobs, "-v")
+
+        header.write_text("#define CONFIG_VALUE 1\n")
+        run(build)
+        expect(run([bspm, "run", fixture]).stdout.strip() == "multi-source: 1", "use the generated header")
+        main = fixture / profile / ("main.obj" if toolchain.name == "msvc" else "main.o")
+        stamp = main.stat().st_mtime_ns
+
+        header.write_text("#define CONFIG_VALUE 222\n")
+        changed = run(build)
+        expect("up to date: value.cpp" not in changed.stdout, "recompile the generated header consumer")
+        expect("up to date: main.cpp" in changed.stdout and main.stat().st_mtime_ns == stamp,
+               "reuse the independent object")
+        expect(run([bspm, "run", fixture]).stdout.strip() == "multi-source: 222", "link the updated value")
+        expect("command:" not in run(build).stdout, "unchanged generated headers skip compilation and linking")
+
+        header.unlink()
+        missing = run(build, expected=1)
+        expect("config.hpp" in missing.stdout + missing.stderr, "diagnose a missing generated header")
+
+
 def assert_user_build_options(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     fixture = copy_fixture("user-options", workspace)
     options = [
@@ -1936,6 +1965,7 @@ def main() -> int:
                 assert_gcc_header_unit_incremental_build(bspm, workspace, toolchain)
             assert_nested_module_binary(bspm, workspace, toolchain)
             assert_parallel_build(bspm, workspace, toolchain)
+            assert_generated_headers(bspm, workspace, toolchain)
             assert_user_build_options(bspm, workspace, toolchain)
             assert_public_flags(bspm, workspace, toolchain)
             assert_library_outputs(bspm, workspace, toolchain)

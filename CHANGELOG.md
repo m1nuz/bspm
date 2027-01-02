@@ -27,6 +27,7 @@
 - Offline smoke coverage for registry resolution, source checkout, packaged C++ modules, public includes, compilation databases, and linking.
 
 ### Fixed
+- Fixed stale GCC and Clang builds after changes to generated headers in the active build directory.
 - Verified Git registry inputs before caching Git format 1 builds, including dry runs and editor commands.
 - Selected package outputs using each consumer's compiler and build mode. Application source filters, output names and target types stay local.
 - Initialized the current directory when `init` receives no path.

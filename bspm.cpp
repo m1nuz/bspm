@@ -418,7 +418,6 @@ auto init_gcc_compiler(Context& context) -> void;
 auto init_clang_compiler(Context& context) -> void;
 auto init_msvc_compiler(Context& context) -> void;
 auto is_option_argument(std::string_view argument) -> bool;
-auto path_is_within_or_equal(const fs::path& path, const fs::path& parent) -> bool;
 
 auto quote_arg(std::string_view arg) -> std::string {
     const bool needs_quotes = arg.find_first_of(" \t\"") != std::string_view::npos;
@@ -1137,7 +1136,8 @@ auto append_msvc_includes(const std::string& contents, std::vector<fs::path>& in
     }
 }
 
-auto append_depfile_dependencies(const Context& context, const fs::path& depfile, std::vector<fs::path>& inputs) -> bool {
+auto append_depfile_dependencies(const Context& context, const fs::path& depfile,
+    std::span<const fs::path> outputs, std::vector<fs::path>& inputs) -> bool {
     std::ifstream file { depfile };
     if (!file) {
         return false;
@@ -1178,6 +1178,13 @@ auto append_depfile_dependencies(const Context& context, const fs::path& depfile
     const auto dependency_count
         = dependency_end == std::string::npos ? std::string_view::npos : dependency_end - dependency_start;
 
+    // Generated headers can live beside the objects. Exclude only this step's own outputs.
+    std::vector<fs::path> output_paths;
+    output_paths.reserve(outputs.size());
+    for (const auto& output : outputs) {
+        output_paths.push_back((context.build_dir / output).lexically_normal());
+    }
+
     const auto initial_size = inputs.size();
     for (const auto& token : tokenize_depfile_dependencies(
              std::string_view { normalized }.substr(dependency_start, dependency_count))) {
@@ -1185,13 +1192,10 @@ auto append_depfile_dependencies(const Context& context, const fs::path& depfile
         if (path.empty()) {
             continue;
         }
-        auto dependency = path.is_absolute() ? path : context.build_dir / path;
-        auto absolute_dependency = fs::absolute(dependency).lexically_normal();
-        auto absolute_build_dir = fs::absolute(context.build_dir).lexically_normal();
-        if (path_is_within_or_equal(absolute_dependency, absolute_build_dir)) {
-            continue;
+        auto dependency = context.build_dir / path;
+        if (std::ranges::find(output_paths, dependency.lexically_normal()) == output_paths.end()) {
+            inputs.push_back(std::move(dependency));
         }
-        inputs.push_back(dependency);
     }
 
     return inputs.size() > initial_size;
@@ -1314,7 +1318,7 @@ auto execute_incremental_command(Context& context, std::string_view command, std
             return build_step_signature(invocation.display_command, outputs, inputs);
         }
         std::vector<fs::path> all_inputs(inputs.begin(), inputs.end());
-        if (!append_depfile_dependencies(context, depfile, all_inputs)) {
+        if (!append_depfile_dependencies(context, depfile, outputs, all_inputs)) {
             return {};
         }
         return build_step_signature(invocation.display_command, outputs, all_inputs);
