@@ -4,6 +4,12 @@
 - Build Windows and Linux x86-64 CLI archives with SHA-256 checksums.
   Test both [downloads](README.md#install-a-release-binary) on fresh
   runners before attaching them to a published GitHub release.
+- Run [`bspm doctor -v`](docs/usage.md#troubleshoot-compiler-errors) to
+  see the compiler version and check standard library module sources.
+  Build failures now identify missing tools and suggest fixes for
+  unsupported GCC module flags and missing standard module sources.
+- Add a [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml) with
+  reproduction steps and optional compiler diagnostics.
 
 ### Fixed
 - Both `bspm init` layouts now print `Hello, world!` without requiring

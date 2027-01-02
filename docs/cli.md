@@ -30,7 +30,7 @@ Quote paths or constraints containing spaces.
 | `bspm clean [dir\|target\|all] [-v]` | Remove all compiler and mode profiles for each selected target |
 | `bspm graph [dir\|target\|all] [options]` | Print discovered targets, sources, modules, and imports |
 | `bspm compile-commands [dir\|target\|all] [options]` | Write `compile_commands.json` without compiling |
-| `bspm doctor [-c <compiler>] [-v]` | Check compiler and linker tool availability |
+| `bspm doctor [-c <compiler>] [-v]` | Check compiler and archive tools. Add `-v` for the compiler version and [module checks](usage.md#troubleshoot-compiler-errors). |
 | `bspm resolve [dir\|-C <project-dir>] [--registry <local-path>] [--locked]` | [Inspect dependency selections](packages.md#inspect-a-solution-without-installing) without fetching sources or writing files |
 | `bspm lock [dir\|-C <project-dir>] [--registry <local-path>] [--check\|--migrate\|--update]` | [Create, verify, migrate or refresh a lock](packages.md#verify-and-migrate-a-lockfile) using a local registry |
 | `bspm install [dir\|-C <dir>] [--registry <path>] [--source-dir <path>] [--locked] [--offline] [--prebuild] [-c <compiler>] [--debug\|--release] [-v]` | [Restore or prebuild packages](packages.md#install-and-lock-dependencies) for the selected profile |
@@ -134,7 +134,7 @@ bspm help compile-commands
 bspm help install
 bspm help package
 bspm help registry
-bspm doctor -c g++
+bspm doctor -c g++ -v
 bspm version
 ```
 

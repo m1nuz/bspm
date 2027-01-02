@@ -18,6 +18,7 @@ a release binary when available. Build a folder directly, add an optional
 - [Documentation](#documentation)
 - [Examples](#examples)
 - [Development and tests](#development-and-tests)
+- [Report a bug](#report-a-bug)
 - [License](#license)
 
 ## Features
@@ -233,6 +234,15 @@ temporary artifacts. Publishing a GitHub release triggers the upload of
 the verified archives and checksums to that release.
 
 See the [changelog](CHANGELOG.md) for project history.
+
+## Report a bug
+
+For build failures, run [`bspm doctor -v`](docs/usage.md#troubleshoot-compiler-errors)
+with the same `-c` option and in the same shell as the failing build.
+Include the first compiler error, `bspm version`, your OS and the smallest
+project and commands that reproduce the problem in a
+[bug report](https://github.com/m1nuz/bspm/issues/new?template=bug_report.yml).
+Remove credentials, private URLs and personal paths before posting.
 
 ## License
 

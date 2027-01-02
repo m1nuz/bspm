@@ -6,6 +6,7 @@
 
 - [Build a folder](#build-a-folder)
 - [Choose a compiler and build mode](#choose-a-compiler-and-build-mode)
+- [Troubleshoot compiler errors](#troubleshoot-compiler-errors)
 - [Build executables and libraries](#build-executables-and-libraries)
 - [Discover sources](#discover-sources)
 - [Use C++ modules](#use-c-modules)
@@ -67,6 +68,39 @@ bspm build hello --jobs 4
 Independent source files compile concurrently. Importable module units are
 compiled in dependency levels, allowing independent interfaces in the same
 level to compile in parallel.
+
+## Troubleshoot compiler errors
+
+Run the check for your compiler in the shell where the build failed.
+
+```console
+bspm doctor -c g++ -v
+bspm doctor -c clang++ -v
+bspm doctor -c msvc -v
+```
+
+Plain `doctor` checks for the compiler and archive tools. A missing
+required tool gives `[fail]` and a nonzero exit code. Missing Git gives
+a warning because only some package operations need it.
+
+With `-v`, BSPM also runs the compiler to print its version and checks
+for `std` and `std.compat`. GCC tests `-fmodules` and tries to preprocess
+the sources. Clang and MSVC check the source paths. These module checks
+are advisory. A project using ordinary headers can build even if a probe
+prints a compiler error followed by a BSPM warning.
+
+| Symptom | Next step |
+| --- | --- |
+| Missing `g++` or `clang++` | Install the C++ compiler and add its `bin` directory to `PATH`. |
+| Missing `ar` | Install an archiver such as GNU binutils and put `ar` on `PATH` for static libraries. |
+| Missing `cl.exe` or `lib.exe` | Install Visual Studio C++ build tools and open a Developer Command Prompt. |
+| GCC rejects `-fmodules` | Use GCC 15 or newer for modules and header units. For a header unit such as `import <iostream>;`, you can use `#include <iostream>` instead. |
+| GCC cannot preprocess `bits/std.cc` or `bits/std.compat.cc` | Check that the installed libstdc++ development files match your GCC version. |
+| Clang cannot find `std` or `std.compat` | Set `BSPM_STD_MODULE` or `BSPM_STD_COMPAT_MODULE` to the absolute path of the corresponding module source. |
+| MSVC cannot find `std` or `std.compat` | Check the Visual Studio C++ tools installation for `modules/std.ixx` and `modules/std.compat.ixx`. |
+
+For a source error, read the first compiler message above the failed
+step. Repeat the build with `-v` to see the command BSPM ran.
 
 ## Build executables and libraries
 

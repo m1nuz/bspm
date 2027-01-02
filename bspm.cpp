@@ -574,7 +574,12 @@ auto find_executable_on_path(std::string_view executable) -> fs::path {
     for (const auto& directory : environment_path_entries()) {
         for (const auto& candidate_name : executable_candidates(executable)) {
             auto candidate = directory / candidate_name;
-            if (fs::exists(candidate, ec) && fs::is_regular_file(candidate, ec)) {
+            if (fs::is_regular_file(candidate, ec)) {
+#if !defined(_WIN32) && !defined(_WIN64)
+                if (access(candidate.c_str(), X_OK) != 0) {
+                    continue;
+                }
+#endif
                 return candidate;
             }
         }
@@ -622,6 +627,24 @@ auto print_doctor_check(std::string_view status, std::string_view label, std::st
     }
 }
 
+auto missing_tool_message(std::string_view tool) -> std::string {
+    std::string_view hint = "Install the tool and add its directory to PATH.";
+    if (tool == "g++" || tool == "gcc") {
+        hint = "Install GCC with C++ support and add its bin directory to PATH.";
+    } else if (tool == "clang++") {
+        hint = "Install Clang and add the LLVM bin directory to PATH.";
+    } else if (tool == "ar") {
+        hint = "Install an archiver such as GNU binutils and make ar available on PATH for static libraries.";
+    } else if (tool == "cl" || tool == "cl.exe" || tool == "lib" || tool == "lib.exe") {
+        hint = "Install the Visual Studio C++ build tools and use a Developer Command Prompt.";
+    } else if (tool == "git") {
+        hint = "Install Git to fetch packages.";
+    }
+    return std::format("{} was not found on PATH. {}", tool, hint);
+}
+
+auto doctor_compiler_details(Context& context) -> bool;
+
 auto doctor_command(Context& context) -> bool {
     std::println("{} doctor", context.name);
     std::println("profile: {}", compiler_label(context.compiler));
@@ -630,7 +653,7 @@ auto doctor_command(Context& context) -> bool {
     auto check_tool = [&](std::string_view label, std::string_view executable, bool required = true) {
         auto path = find_executable_on_path(executable);
         if (path.empty()) {
-            print_doctor_check(required ? "fail" : "warn", label, std::string { executable } + " was not found on PATH");
+            print_doctor_check(required ? "fail" : "warn", label, missing_tool_message(executable));
             ok = ok && !required;
             return;
         }
@@ -657,7 +680,7 @@ auto doctor_command(Context& context) -> bool {
         } else if (!context.msvc_dev_cmd.empty()) {
             print_doctor_check("ok", "C++ compiler", "cl.exe will be loaded through VsDevCmd.bat");
         } else {
-            print_doctor_check("fail", "C++ compiler", "cl.exe was not found on PATH");
+            print_doctor_check("fail", "C++ compiler", missing_tool_message("cl.exe"));
             ok = false;
         }
 
@@ -667,7 +690,7 @@ auto doctor_command(Context& context) -> bool {
         } else if (!context.msvc_dev_cmd.empty()) {
             print_doctor_check("ok", "static library archiver", "lib.exe will be loaded through VsDevCmd.bat");
         } else {
-            print_doctor_check("fail", "static library archiver", "lib.exe was not found on PATH");
+            print_doctor_check("fail", "static library archiver", missing_tool_message("lib.exe"));
             ok = false;
         }
 
@@ -681,6 +704,11 @@ auto doctor_command(Context& context) -> bool {
         print_doctor_check("note", "modules", "MSVC module support is enabled with /interface and /ifcSearchDir");
     }
 
+    if (context.verbose && (!context.msvc_dev_cmd.empty() || !find_executable_on_path(context.cpp_c).empty())) {
+        if (!doctor_compiler_details(context)) {
+            ok = false;
+        }
+    }
     check_tool("package source client", "git", false);
     print_doctor_check("note", "build directory", "generated files are written under <target>/build/<profile>");
     return ok;
@@ -912,7 +940,7 @@ auto spawn_process(const std::string& executable, std::span<const std::string> a
 #endif
 }
 
-auto execute_process_invocation(Context& context, const ProcessInvocation& invocation) -> bool {
+auto execute_process_invocation(Context& context, const ProcessInvocation& invocation, std::string_view label = {}) -> bool {
     if (invocation.executable.empty()) {
         return false;
     }
@@ -933,7 +961,21 @@ auto execute_process_invocation(Context& context, const ProcessInvocation& invoc
 
     const int status = spawn_process(invocation.executable, invocation.args);
     if (status != 0) {
-        std::println("Error: command failed with status {}", status);
+        std::scoped_lock lock { context.output_mutex };
+        const auto& tool = invocation.executable;
+        if (!fs::path { tool }.has_parent_path() && find_executable_on_path(tool).empty()) {
+            std::println("Error: {}", missing_tool_message(tool));
+            return false;
+        }
+        const auto step = label.empty() ? std::string {} : std::format(" for '{}'", label);
+        std::println("Error: {} failed{} with status {}", tool, step, status);
+        if (context.compiler == Compiler::GCC
+            && std::ranges::find(invocation.args, "-fmodules") != invocation.args.end()) {
+            std::println("Hint: If g++ rejects -fmodules, use GCC 15 or newer. Check with 'bspm doctor -c g++ -v'.");
+        }
+        if (label.starts_with("header unit <")) {
+            std::println("Hint: Check header-unit support in your compiler and standard library, or use #include.");
+        }
         return false;
     }
 
@@ -1349,7 +1391,7 @@ auto execute_incremental_command(Context& context, std::string_view command, std
             return false;
         }
     }
-    if (!execute_process_invocation(context, invocation)) {
+    if (!execute_process_invocation(context, invocation, label)) {
         if (!temporary.empty() && !context.dry_run) {
             std::error_code ec;
             fs::remove(temporary, ec);
@@ -1434,7 +1476,8 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("Usage:");
         std::println("\t{} {} [-c <g++|clang++|msvc>] [-v]", context.name, DoctorTag);
         std::println("");
-        std::println("Check local compiler and linker tools used by {}.", context.name);
+        std::println("Check local compiler and archive tools used by {}.", context.name);
+        std::println("Use -v to print the compiler version and check standard library module sources.");
         return;
     }
 
@@ -2139,14 +2182,84 @@ auto find_msvc_std_module_source(std::string_view module_name) -> fs::path {
     return {};
 }
 
+auto clang_module_variable(std::string_view name) -> const char* {
+    return name == StdModuleName ? "BSPM_STD_MODULE" : "BSPM_STD_COMPAT_MODULE";
+}
+
 auto find_clang_std_module_source(std::string_view module_name) -> fs::path {
-    if (const char* source_path
-        = std::getenv(module_name == StdModuleName ? "BSPM_STD_MODULE" : "BSPM_STD_COMPAT_MODULE");
-        source_path && *source_path) {
+    if (const char* source_path = std::getenv(clang_module_variable(module_name)); source_path && *source_path) {
         return source_path;
     }
 
     return find_msvc_std_module_source(module_name);
+}
+
+auto check_std_module_source(Compiler compiler, std::string_view name, const fs::path& source, bool advisory) -> bool {
+    std::error_code ec;
+    if (fs::is_regular_file(source, ec)) {
+        if (advisory) {
+            print_doctor_check("ok", name, source.string());
+        }
+        return true;
+    }
+
+    const auto hint = compiler == Compiler::Clang
+        ? std::format("Set {} to the absolute path of the module source.", clang_module_variable(name))
+        : std::format("Install the Visual Studio C++ tools containing modules/{}.", msvc_std_module_filename(name));
+    const auto detail = std::format("couldn't find source for standard library module '{}'{}. {}", name,
+        source.empty() ? std::string {} : std::format(" at '{}'", source.string()), hint);
+    if (advisory) {
+        print_doctor_check("warn", name, detail);
+    } else {
+        std::println("Error: {}", detail);
+    }
+    return false;
+}
+
+auto doctor_compiler_details(Context& context) -> bool {
+    print_doctor_check("note", "compiler version", context.cpp_c);
+    // cl prints its version when invoked without arguments.
+    std::vector<std::string> args;
+    if (context.compiler != Compiler::MSVC) {
+        args.emplace_back("--version");
+    }
+    if (!execute_command(context, context.cpp_c, args)) {
+        print_doctor_check("fail", "compiler version", "Check that the selected compiler can run in this shell.");
+        return false;
+    }
+
+    // These checks are advisory. Ordinary sources do not need module support.
+    if (context.compiler == Compiler::GCC) {
+#if defined(_WIN32) || defined(_WIN64)
+        const std::string null_device = "NUL";
+#else
+        const std::string null_device = "/dev/null";
+#endif
+        args = { context.cpp_standard, "-fmodules", "-fsyntax-only", "-x", "c++", null_device };
+        if (spawn_process(context.cpp_c, args) != 0) {
+            print_doctor_check("warn", "GCC modules",
+                "The -fmodules probe failed. Use GCC 15 or newer for modules and header units.");
+            return true;
+        }
+        print_doctor_check("ok", "GCC modules", "g++ accepts -fmodules");
+        for (const auto* name : { StdModuleName, StdCompatModuleName }) {
+            const auto source = gcc_std_module_source(name);
+            args = { context.cpp_standard, "-fmodules", "-fsearch-include-path", "-E", "-x", "c++", source, "-o", null_device };
+            if (spawn_process(context.cpp_c, args) == 0) {
+                print_doctor_check("ok", name, source);
+            } else {
+                print_doctor_check("warn", name,
+                    std::format("Cannot preprocess {}. Check the matching libstdc++ installation.", source));
+            }
+        }
+    } else {
+        for (const auto* name : { StdModuleName, StdCompatModuleName }) {
+            const auto source = context.compiler == Compiler::Clang ? find_clang_std_module_source(name)
+                                                                   : find_msvc_std_module_source(name);
+            check_std_module_source(context.compiler, name, source, true);
+        }
+    }
+    return true;
 }
 
 auto prepare_std_module_imports(Context& context) -> bool {
@@ -2167,14 +2280,13 @@ auto prepare_std_module_imports(Context& context) -> bool {
             if (!execute_command(context, context.cpp_c,
                     std::array { context.cpp_standard, context.cpp_flags, std::string { "-fsearch-include-path" },
                         std::string { "-c" }, gcc_std_module_source(module_name) })) {
+                std::println("Hint: 'import {}' needs {} from libstdc++. Check 'bspm doctor -c g++ -v'.",
+                    module_name, gcc_std_module_source(module_name));
                 return false;
             }
         } else if (context.compiler == Compiler::Clang) {
             auto source = find_clang_std_module_source(module_name);
-            if (source.empty()) {
-                std::println("Error: couldn't find source for standard library module '{}'", module_name);
-                std::println("Set {} to the module source path.",
-                    module_name == StdModuleName ? "BSPM_STD_MODULE" : "BSPM_STD_COMPAT_MODULE");
+            if (!check_std_module_source(context.compiler, module_name, source, false)) {
                 return false;
             }
 
@@ -2214,8 +2326,7 @@ auto prepare_std_module_imports(Context& context) -> bool {
             }
         } else if (context.compiler == Compiler::MSVC) {
             auto source = find_msvc_std_module_source(module_name);
-            if (source.empty()) {
-                std::println("Error: couldn't find source for standard library module '{}'", module_name);
+            if (!check_std_module_source(context.compiler, module_name, source, false)) {
                 return false;
             }
 
@@ -2339,7 +2450,7 @@ auto prepare_gcc_header_unit(
         }
     }
 
-    if (!execute_process_invocation(context, invocation)) {
+    if (!execute_process_invocation(context, invocation, std::format("header unit <{}>", header))) {
         return false;
     }
     if (context.dry_run) {

@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible problem with BSPM.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove credentials, private registry URLs and personal paths before posting.
+        If a command cannot run, paste the error you see instead.
+  - type: input
+    id: bspm-version
+    attributes:
+      label: BSPM version
+      description: Paste the output of `bspm version`. For a local build, include the commit if known.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: Ubuntu 24.04 x86-64
+    validations:
+      required: true
+  - type: input
+    id: compiler
+    attributes:
+      label: Compiler and version
+      description: Include the standard library or Windows SDK version if relevant.
+      placeholder: GCC 14.2 with libstdc++ 14
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Include the working directory, exact commands and the smallest source, build file or manifest that triggers the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual results
+      description: Describe what you expected and copy the first error and relevant output. For a build failure, add `-v` to the failing command.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: BSPM doctor output
+      description: Run `bspm doctor -c g++ -v`, `bspm doctor -c clang++ -v` or `bspm doctor -c msvc -v` in the same shell. Include both output streams.
+      render: text

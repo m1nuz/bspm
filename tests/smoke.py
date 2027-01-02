@@ -511,6 +511,75 @@ def assert_cli_basics(bspm: Path, toolchain: Toolchain) -> None:
     expect("unknown command" in unknown_result.stdout, "unknown command should be reported")
 
 
+def assert_compiler_diagnostics(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    doctor = [bspm, "doctor", "-c", toolchain.bspm_selector, "-v"]
+    env = os.environ.copy()
+    if toolchain.name == "clang":
+        env["BSPM_STD_MODULE"] = str(workspace / "missing std.ixx")
+        env["BSPM_STD_COMPAT_MODULE"] = str(workspace / "missing compat.ixx")
+    details = run(doctor, env=env).stdout
+    expect("compiler version" in details, "verbose doctor should report the selected driver")
+    if toolchain.name == "msvc":
+        expect("] std:" in details and "] std.compat:" in details, "check both Visual Studio module sources")
+        return
+
+    plain = copy_fixture("simple-bin", workspace, suffix="-doctor")
+    run(build_command(bspm, toolchain, plain), env=env)
+    expect(run([bspm, "run", plain], env=env).stdout.strip() == "simple-bin: ok",
+           "optional module checks must not block ordinary builds")
+    (plain / "main.cpp").write_text("#error diagnostic_fixture\n")
+    broken = run(build_command(bspm, toolchain, plain), env=env, expected=1)
+    expect("diagnostic_fixture" in broken.stderr and "main.cpp" in broken.stdout
+           and "was not found on PATH" not in broken.stdout and "-fmodules" not in broken.stdout,
+           "keep the compiler's source error distinct from tool and module failures")
+    if toolchain.name == "clang":
+        expect("[warn] std:" in details and "BSPM_STD_COMPAT_MODULE" in details, "warn about invalid overrides")
+        module = workspace / "missing-standard-module"
+        module.mkdir()
+        (module / "main.cpp").write_text("import std;\nint main() {}\n")
+        error = run(build_command(bspm, toolchain, module), env=env, expected=1).stdout
+        expect("BSPM_STD_MODULE" in error and "missing std.ixx" in error, "identify the missing source and setting")
+    else:
+        probe = subprocess.run(["g++", "-std=c++23", "-fmodules", "-fsyntax-only", "-x", "c++", os.devnull],
+                               capture_output=True)
+        if probe.returncode:
+            expect("[warn] GCC modules" in details, "a failed module probe should be advisory")
+            header = copy_fixture("header-unit", workspace, suffix="-doctor")
+            error = run(build_command(bspm, toolchain, header), expected=1).stdout
+            expect("-fmodules" in error and "doctor -c g++ -v" in error, "explain GCC's module flag requirement")
+        else:
+            expect("[ok] GCC modules" in details and "] std.compat:" in details, "check GCC standard modules")
+
+    # Keep the MinGW runtime available to BSPM itself while hiding the build tools.
+    isolated = workspace / "no-tools"
+    isolated.mkdir()
+    if os.name == "nt":
+        for dll in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"):
+            for directory in os.get_exec_path():
+                path = Path(directory) / dll
+                if path.is_file():
+                    shutil.copy2(path, isolated)
+                    break
+    else:
+        (isolated / toolchain.bspm_selector).touch()
+    hidden = {**os.environ, "PATH": str(isolated)}
+    missing = run(doctor, env=hidden, expected=1).stdout
+    expect("[fail] C++ compiler" in missing and "[fail] static library archiver" in missing,
+           "doctor must identify both missing tools")
+    lib = workspace / "doctor-library"
+    lib.mkdir()
+    (lib / "value.cpp").write_text("int value() { return 42; }\n")
+    build = build_command(bspm, toolchain, lib, "--lib", "-o", "math")
+    run([*build, "--dry-run"], env=hidden)
+    error = run(build, env=hidden, expected=1).stdout
+    expect(toolchain.bspm_selector in error and "PATH" in error and "Install" in error, "identify missing compiler")
+    run(build)
+    # Keep the object current so that only the archive command needs to run.
+    (lib / "build" / toolchain.profile / toolchain.static_library_name).unlink()
+    error = run(build, env=hidden, expected=1).stdout
+    expect("ar was not found" in error and "binutils" in error, "explain how to supply the archiver")
+
+
 def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     simple = copy_fixture("simple-bin", workspace, suffix="-dry-run")
     simple_result = run(build_command(bspm, toolchain, simple, "--dry-run"))
@@ -2247,6 +2316,7 @@ def main() -> int:
         bspm = build_bspm(workspace, toolchain)
 
         assert_cli_basics(bspm, toolchain)
+        assert_compiler_diagnostics(bspm, workspace, toolchain)
         assert_generated_project_scaffolds(bspm, workspace, toolchain)
         assert_package_input_protection(bspm, workspace)
         assert_manifest_resolution(bspm, workspace)
