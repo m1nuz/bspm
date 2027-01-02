@@ -2662,11 +2662,17 @@ auto print_named_list(std::string_view label, const std::vector<std::string>& va
 }
 
 auto check_header_directories(const Context& context, const fs::path& root, const fs::path& package_root = {}) -> bool {
+    // Resolve both sides of the containment check, including Windows short names in TEMP.
+    std::error_code ec;
+    const auto source = package_root.empty() ? fs::path {} : fs::canonical(package_root, ec);
+    if (ec) {
+        std::println("Error: cannot resolve package source '{}': {}", package_root.string(), ec.message());
+        return false;
+    }
     for (const auto& include : context.public_include_dirs) {
-        std::error_code ec;
-        const auto path = fs::weakly_canonical(root / include, ec);
-        if (ec || !fs::is_directory(path, ec) || (!package_root.empty()
-                && (include.has_root_path() || !path_is_within_or_equal(path, package_root)))) {
+        const auto path = fs::canonical(root / include, ec);
+        if (ec || !fs::is_directory(path, ec) || (!source.empty()
+                && (include.has_root_path() || !path_is_within_or_equal(path, source)))) {
             std::println("Error: invalid --header-only include directory '{}' in '{}'", include.string(), root.string());
             return false;
         }

@@ -2257,7 +2257,19 @@ def assert_header_only_package(bspm: Path, workspace: Path, toolchain: Toolchain
     recipe.write_text("target answer . --header-only --public-include include "
                       f"--public-compile-flag -DANSWER=42 --public-link-flag {link}\n")
     run(["git", "commit", "-am", "Export only the answer headers"], cwd=registry)
-    run([bspm, "registry", "validate", registry])
+    # Validation can start under an alias such as RUNNER~1 on Windows CI.
+    scratch = workspace / "validation temp"
+    scratch.mkdir()
+    if os.name == "nt":
+        import ctypes
+        alias = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetShortPathNameW(str(scratch), alias, len(alias))
+        temp = alias.value if 0 < size < len(alias) else str(scratch)
+    else:
+        link_path = workspace / "validation-alias"
+        link_path.symlink_to(scratch, target_is_directory=True)
+        temp = str(link_path)
+    run([bspm, "registry", "validate", registry], env={**os.environ, "TEMP": temp, "TMP": temp, "TMPDIR": temp})
     (app / "api").mkdir()
     (app / "api/api.hpp").write_text('#include <answer.hpp>\nconstexpr int value() { return ANSWER + answer_offset(); }\n')
     (app / "api/ignored.cpp").write_text("#error header-only source discovery\n")
