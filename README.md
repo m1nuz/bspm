@@ -28,6 +28,7 @@ Install a [release binary](#install-a-release-binary) or build BSPM from
 - [Header-only targets](docs/projects.md#header-only-targets) for local libraries and packages (unreleased).
 - Debug and release profiles, incremental rebuilds, and parallel compilation.
 - Optional multi-target projects with module, library, and public include dependencies.
+- [Run test executables](docs/projects.md#run-tests) with `bspm test` (unreleased).
 - Source packages from Git registries, version constraints, and reproducible lockfiles.
 - [Offline installation and package prebuilds](docs/packages.md#install-offline) for folder and configured projects.
 - [Local publishing](docs/registries.md#publish-a-version) with a preview and optional baseline updates.

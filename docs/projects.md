@@ -7,6 +7,7 @@
 - [Create a configured project](#create-a-configured-project)
 - [Define targets](#define-targets)
 - [Select targets](#select-targets)
+- [Run tests](#run-tests)
 - [Share a source folder](#share-a-source-folder)
 - [Configuration syntax](#configuration-syntax)
 - [Target dependencies](#target-dependencies)
@@ -102,6 +103,41 @@ bspm compile-commands examples/project-config --project
 For `run`, `clean`, a named target, or `all`, change into the project root.
 Passing a directory to `build` without `--project` treats it as a folder
 target rather than loading that directory's target configuration.
+
+## Run tests
+
+Mark each test executable with `--test` in `bspm.build`. Any framework
+that returns zero on success and a nonzero status on failure works.
+The [arithmetic example](../examples/tests) uses a plain `main` function.
+
+```text
+project arithmetic
+default math
+
+target math lib --lib -o math --public-include .
+target math-tests tests --test --depends math
+```
+
+From the BSPM checkout, try these commands with a build from source.
+
+```console
+bspm test -C examples/tests
+cd examples/tests
+bspm test math-tests
+bspm test --release
+```
+
+With no name, BSPM selects every local test in declaration order, regardless
+of the default target. Passing one name selects just that test. BSPM builds
+the selection and its dependencies before launching any tests. A build
+failure stops the run. Tests run one at a time from the project root.
+`-j` controls parallel compilation.
+
+BSPM prints each failing executable and its exit code, continues with
+the remaining tests, and reports totals. The command returns 1 on any
+failure, including an empty selection or an unknown or unmarked target.
+Use `--locked --offline` after installing packages to test without
+network access. See the [command reference](cli.md#commands) for options.
 
 ## Share a source folder
 

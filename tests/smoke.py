@@ -580,6 +580,64 @@ def assert_compiler_diagnostics(bspm: Path, workspace: Path, toolchain: Toolchai
     expect("ar was not found" in error and "binutils" in error, "explain how to supply the archiver")
 
 
+def assert_test_runner(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    project = workspace / "test project"
+    project.mkdir()
+    config = project / "bspm.build"
+    command = [bspm, "test", "-c", toolchain.bspm_selector]
+    expect("--test" in run([bspm, "help", "test"]).stdout, "test help must explain discovery")
+    expect("bspm.build" in run(command, cwd=project, expected=1).stdout, "missing config")
+
+    base = "default app\ntarget app app\ntarget math lib --lib -o math\n"
+    tests = (
+        "target fails failures --test -o fail-check\n"
+        "target math-tests tests --test --depends math -o check\n"
+    )
+    for folder, source in {
+        "app": "#error default app must stay out of test builds\n",
+        "lib": "int answer() { return 42; }\n",
+        "failures": "int main() { return 7; }\n",
+        "tests": (
+            "#include <cstdio>\nint answer();\nint main() {\n"
+            '    auto* config = std::fopen("bspm.build", "r");\n'
+            "    if (!config) return 2;\n    std::fclose(config);\n"
+            '#ifdef NDEBUG\n    std::puts("release suite");\n#else\n    std::puts("debug suite");\n#endif\n'
+            "    return answer() == 42 ? 0 : 3;\n}\n"
+        ),
+    }.items():
+        (project / folder).mkdir()
+        (project / folder / "main.cpp").write_text(source, encoding="utf-8")
+
+    config.write_text(base, encoding="utf-8")
+    expect("no --test targets" in run(command, cwd=project, expected=1).stdout, "empty test suite")
+    for kind in ("--lib", "--shared", "--header-only --public-include ."):
+        config.write_text(f"target bad tests --test {kind}\n", encoding="utf-8")
+        expect("requires an executable" in run(command, cwd=project, expected=1).stdout, kind)
+
+    config.write_text(base + tests, encoding="utf-8")
+    for args in (["app"], ["unknown"], ["fails", "math-tests"], ["--dry-run"], ["-C"], ["-j"]):
+        result = run([*command, *args], cwd=project, expected=1)
+        expect("Error:" in result.stdout and "[run]" not in result.stdout, str(args))
+
+    out = run([*command, "--debug", "-j", "2"], cwd=project, expected=1).stdout
+    expect("[fail] fails" in out and "fail-check" in out and "exit code 7" in out, out)
+    expect(out.index("[run] fails") < out.index("[run] math-tests"), out)
+    expect("debug suite" in out and "[pass] math-tests" in out and "1 passed, 1 failed" in out, out)
+
+    named = [*command, "math-tests", "-C", project, "--release", "-v"]
+    out = run(named, cwd=workspace).stdout
+    expect("release suite" in out and "debug suite" not in out and "1 passed, 0 failed" in out, out)
+    expect("[run] fails" not in out, out)
+    config.write_text(base + tests + "common --dry-run\n", encoding="utf-8")
+    out = run(named, cwd=workspace, expected=1).stdout
+    expect("--dry-run" in out and "[run]" not in out, out)
+
+    config.write_text(base + tests, encoding="utf-8")
+    (project / "tests/main.cpp").write_text("#error broken test\n", encoding="utf-8")
+    out = run([*command, "--release"], cwd=project, expected=1).stdout
+    expect("failed to build target 'math-tests'" in out and "[run]" not in out, out)
+
+
 def assert_msvc_charset(bspm: Path, workspace: Path) -> None:
     app = workspace / "charset"
     (app / "src").mkdir(parents=True)
@@ -2305,6 +2363,7 @@ def assert_header_only_package(bspm: Path, workspace: Path, toolchain: Toolchain
         "default app\n"
         "target api api --header-only --public-include . --depends @answer\n"
         "target app app --bin --depends api\n"
+        "target api-tests app --test --depends api\n"
     )
     run([bspm, "install"], cwd=app)
     lock = (app / "bspm.lock").read_bytes()
@@ -2321,6 +2380,8 @@ def assert_header_only_package(bspm: Path, workspace: Path, toolchain: Toolchain
     expect(len(entries) == 1 and "-DANSWER=42" in entries[0]["command"], "export flags transitively")
     run([bspm, "build", *options], cwd=app)
     run([bspm, "run"], cwd=app)
+    suite = run([bspm, "test", "-C", app, *options]).stdout
+    expect("[pass] api-tests" in suite and "1 passed, 0 failed" in suite, suite)
     expect(not (app / "api/build").exists(), "a local header-only target needs no build directory")
     cache = app / ".bspm/v1"
     outputs = [p for p in cache.rglob("*") if p.is_file() and "out" in p.relative_to(cache).parts]
@@ -2420,6 +2481,7 @@ def main() -> int:
 
         assert_cli_basics(bspm, toolchain)
         assert_compiler_diagnostics(bspm, workspace, toolchain)
+        assert_test_runner(bspm, workspace, toolchain)
         if toolchain.name == "msvc":
             assert_msvc_charset(bspm, workspace)
         assert_generated_project_scaffolds(bspm, workspace, toolchain)

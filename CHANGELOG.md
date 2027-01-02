@@ -1,6 +1,8 @@
 ## Unreleased
 
 ### Added
+- [`bspm test`](docs/projects.md#run-tests) builds and runs local
+  `--test` executables. Select a named test or run all of them.
 - [Header-only targets](docs/projects.md#header-only-targets) in projects
   and package recipes export include paths and public flags without
   compiling sources or creating an archive.

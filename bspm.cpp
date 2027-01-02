@@ -55,6 +55,7 @@ constexpr char VersionTag[] = "version";
 constexpr char HelpTag[] = "help";
 constexpr char BuildTag[] = "build";
 constexpr char RunTag[] = "run";
+constexpr char TestTag[] = "test";
 constexpr char CleanTag[] = "clean";
 constexpr char InitTag[] = "init";
 constexpr char DoctorTag[] = "doctor";
@@ -107,6 +108,7 @@ std::string_view commands[] {
     GraphTag,
     CompileCommandsTag,
     RunTag,
+    TestTag,
     CleanTag,
     VersionTag,
 };
@@ -116,6 +118,7 @@ constexpr std::string_view BinaryOptTag { "--bin" };
 constexpr std::string_view LibraryOptTag { "--lib" };
 constexpr std::string_view SharedOptTag { "--shared" };
 constexpr std::string_view HeaderOnlyOptTag { "--header-only" };
+constexpr std::string_view TestOptTag { "--test" };
 constexpr std::string_view CompilerOptTag { "-c" };
 constexpr std::string_view OutputOptTag { "-o" };
 constexpr std::string_view LongOutputOptTag { "--output" };
@@ -291,6 +294,7 @@ struct Context {
 
     Target target { Target::Bin };
     bool target_configured { false };
+    bool test { false };
 
     bool verbose { false };
     bool debug { true };
@@ -306,6 +310,7 @@ struct Context {
 
 struct TargetConfig {
     bool package { false };
+    bool test { false };
     std::string name;
     fs::path path;
     std::vector<std::string> common_build_options;
@@ -334,6 +339,7 @@ struct ProjectConfig {
 
 struct BuiltTargetArtifacts {
     PublicFlags public_flags;
+    bool dry_run { false };
     Compiler compiler { Compiler::GCC };
     bool debug { true };
     Target target { Target::Bin };
@@ -1454,6 +1460,7 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("\t--lib\t\t\tBuild static library target");
         std::println("\t--shared\t\tBuild shared library target");
         std::println("\t--header-only\t\tExport headers without building a library (target declarations only)");
+        std::println("\t--test\t\t\tMark an executable as a test (target declarations only)");
         std::println("\t--debug\t\t\tBuild with debug flags");
         std::println("\t--release\t\tBuild with optimization flags and NDEBUG");
         std::println("\t--dry-run\t\tPrint compile/link commands without running them");
@@ -1596,6 +1603,16 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("");
         std::println("Write compile_commands.json for a folder target or configured project.");
         std::println("Accepts the same build selection options as '{} {}'.", context.name, BuildTag);
+        return;
+    }
+
+    if (command == TestTag) {
+        std::println("Usage:");
+        std::println("\t{} {} [target] [-C <project-dir>] [options]", context.name, TestTag);
+        std::println("");
+        std::println("Build and run all local --test executables in declaration order or one named test.");
+        std::println("Example: target math-tests tests --test --depends math");
+        std::println("Options: -c <g++|clang++|msvc>, --debug, --release, -j/--jobs <count>, --locked, --offline, -v");
         return;
     }
 
@@ -4149,6 +4166,14 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
         if ((opt == LockedOptTag || opt == OfflineOptTag) && source == "command line") {
             continue;
         }
+        if (opt == TestOptTag && source == "bspm.build target options") {
+            if (context.test) {
+                std::println("Error: duplicate --test in {}", source);
+                return false;
+            }
+            context.test = true;
+            continue;
+        }
         const bool header_only = opt == HeaderOnlyOptTag && source == "bspm.build target options";
         if (!header_only && !check_option(BuildOpts, opt)) {
             std::println("Error: Invalid option '{}' in {}", opt, source);
@@ -4378,7 +4403,7 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
         return false;
     }
 
-    for (const auto& target : project.targets) {
+    for (auto& target : project.targets) {
         Context validation_context;
         auto common_views = build_option_views(project.common_build_options);
         auto target_views = build_option_views(target.build_options);
@@ -4386,6 +4411,11 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
             return false;
         }
         if (!apply_build_options(validation_context, target_views, "bspm.build target options")) {
+            return false;
+        }
+        target.test = validation_context.test;
+        if (target.test && validation_context.target != Target::Bin) {
+            std::println("Error: --test requires an executable target, got '{}'", target.name);
             return false;
         }
         if (validation_context.target == Target::HeaderOnly) {
@@ -6958,6 +6988,7 @@ auto create_target_context(const ProjectConfig& project, const TargetConfig& tar
 
 auto collect_built_target_artifacts(const Context& context) -> BuiltTargetArtifacts {
     BuiltTargetArtifacts artifacts;
+    artifacts.dry_run = context.dry_run;
     artifacts.compiler = context.compiler;
     artifacts.debug = context.debug;
     artifacts.target = context.target;
@@ -7150,6 +7181,7 @@ auto execute_target_order(const ProjectConfig& project, const TargetOrder& order
                 return false;
             }
         } else if (!build_command(context, path, rebuild)) {
+            std::println("Error: failed to build target '{}'", target->name);
             return false;
         }
         built[target->name] = collect_built_target_artifacts(context);
@@ -7293,7 +7325,7 @@ auto plan_project(ProjectConfig& project, std::span<const std::string_view> requ
 }
 
 auto build_project(const ProjectConfig& source_project, std::span<const std::string_view> requested_targets,
-    std::span<const std::string_view> cli_options) -> bool {
+    std::span<const std::string_view> cli_options, TargetArtifacts* outputs = nullptr) -> bool {
     ProjectConfig project = source_project;
     std::vector<TargetOrder> orders;
     if (!plan_project(project, requested_targets, cli_options, orders)) {
@@ -7303,6 +7335,9 @@ auto build_project(const ProjectConfig& source_project, std::span<const std::str
         TargetArtifacts built;
         if (!execute_target_order(project, order, cli_options, built)) {
             return false;
+        }
+        if (outputs) {
+            outputs->merge(built);
         }
     }
     return true;
@@ -7458,6 +7493,102 @@ auto load_project_config_if_present(ProjectConfig& project, bool& present, fs::p
 
     present = true;
     return parse_project_config(config_path, project);
+}
+
+auto test_command(int argc, char* argv[]) -> bool {
+    fs::path root;
+    std::string_view selected;
+    std::vector<std::string_view> options;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == ChangeDirectoryOptTag || arg == CompilerOptTag || arg == JobsOptTag || arg == LongJobsOptTag) {
+            if (i + 1 == argc || is_option_argument(argv[i + 1]) || !*argv[i + 1]) {
+                std::println("Error: '{}' requires a value", arg);
+                return false;
+            }
+            if (arg == ChangeDirectoryOptTag) {
+                if (!root.empty()) {
+                    std::println("Error: duplicate -C");
+                    return false;
+                }
+                root = argv[++i];
+            } else {
+                options.push_back(arg);
+                options.push_back(argv[++i]);
+            }
+        } else if (arg == DebugOptTag || arg == ReleaseOptTag || arg == VerboseOptTag
+            || arg == LockedOptTag || arg == OfflineOptTag) {
+            options.push_back(arg);
+        } else if (!arg.empty() && !is_option_argument(arg) && selected.empty()) {
+            selected = arg;
+        } else {
+            std::println("Error: unexpected argument '{}' for bspm test", arg);
+            return false;
+        }
+    }
+
+    ProjectConfig project;
+    bool present = false;
+    if (!load_project_config_if_present(project, present, root.empty() ? fs::current_path() : root)) {
+        if (!present) {
+            std::println("Error: bspm test requires a bspm.build file with --test targets");
+        }
+        return false;
+    }
+
+    // Select local tests before package targets are added to the build graph.
+    std::vector<std::string_view> names;
+    for (const auto& target : project.targets) {
+        if (target.test && (selected.empty() || selected == target.name)) {
+            names.push_back(target.name);
+        }
+    }
+    if (names.empty()) {
+        if (selected.empty()) {
+            std::println("Error: no --test targets in bspm.build");
+        } else {
+            std::println("Error: '{}' is not a declared --test target", selected);
+        }
+        return false;
+    }
+
+    ScopedCurrentPath current_path { project.root };
+    TargetArtifacts built;
+    if (!build_project(project, names, options, &built)) {
+        return false;
+    }
+    for (const auto& [name, artifact] : built) {
+        if (artifact.dry_run) {
+            std::println("Error: bspm test cannot run with --dry-run on target '{}'", name);
+            return false;
+        }
+    }
+
+    const bool verbose = std::ranges::find(options, VerboseOptTag) != options.end();
+    std::size_t failed = 0;
+    for (const auto name : names) {
+        const auto& executable = built.at(std::string { name }).output_path;
+        std::error_code ec;
+        if (!fs::is_regular_file(executable, ec)) {
+            std::println("[fail] {}: missing executable '{}'", name, executable.string());
+            ++failed;
+            continue;
+        }
+        std::println("[run] {}", name);
+        if (verbose) {
+            std::println("command: {}", executable.string());
+        }
+        std::fflush(stdout);
+        const int status = spawn_process(executable.string(), {});
+        if (status != 0) {
+            std::println("[fail] {} ({}): exit code {}", name, executable.string(), status);
+            ++failed;
+        } else {
+            std::println("[pass] {}", name);
+        }
+    }
+    std::println("{} passed, {} failed", names.size() - failed, failed);
+    return failed == 0;
 }
 
 auto create_implicit_project(const fs::path& root, ProjectConfig& project) -> bool {
@@ -8815,6 +8946,10 @@ int main(int argc, char* argv[]) {
                 dependency_project.root.string());
         }
         return 0;
+    }
+
+    if (command == TestTag) {
+        return test_command(argc, argv) ? 0 : 1;
     }
 
     ProjectConfig project;

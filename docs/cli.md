@@ -27,6 +27,7 @@ Quote paths or constraints containing spaces.
 | `bspm init [dir] [--project]` | Create a folder project, or a configured project with an `app` target |
 | `bspm build [dir\|target\|all] [options]` | Compile and link the selected target and its dependencies |
 | `bspm run [dir\|target] [-v]` | Run an already-built executable |
+| `bspm test [target] [-C <project-dir>] [options]` | Build and run [test executables](projects.md#run-tests) |
 | `bspm clean [dir\|target\|all] [-v]` | Remove all compiler and mode profiles for each selected target |
 | `bspm graph [dir\|target\|all] [options]` | Print discovered targets, sources, modules, and imports |
 | `bspm compile-commands [dir\|target\|all] [options]` | Write `compile_commands.json` without compiling |
@@ -49,6 +50,10 @@ Quote paths or constraints containing spaces.
 `graph` and `compile-commands` accept the build options below. `run` and
 `clean` accept `-v`, but do not accept build flags or `--project`. `init` also
 accepts `-v`. Validation paths default to the current directory.
+
+`test` accepts `-c <compiler>`, `--debug`, `--release`, `-j <count>` or
+`--jobs <count>`, `--locked`, `--offline` and `-v`. Set `--test` on the
+executable's `target` line in `bspm.build`.
 
 Package workflows are covered in [using packages](packages.md); validation
 is covered in [registry authoring](registries.md#validate-packages-and-registries).
@@ -120,8 +125,8 @@ bspm run app
 bspm clean all
 ```
 
-`-C` is supported by the package commands listed above, rather than as a
-global option. A folder with `bspm.manifest` and no `bspm.build` is treated as an
+`test` and the package commands listed above support `-C`.
+A folder with `bspm.manifest` and no `bspm.build` is treated as an
 [implicit package-consuming application](packages.md#add-a-package-to-a-folder-project).
 
 ## Help and diagnostics

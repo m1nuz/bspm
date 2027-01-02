@@ -14,6 +14,7 @@ capability. Automated smoke coverage lives separately under `tests/`.
 | `std-module` | Standard-library module import with `import std;` | `bspm build examples/std-module` | `bspm run examples/std-module` |
 | `static-library` | Static library target | `bspm build examples/static-library --lib -o math` | Not runnable |
 | `shared-library` | Shared library target | `bspm build examples/shared-library --shared -o greeting` | Not runnable |
+| [`tests`](../docs/projects.md#run-tests) | Test a static library using an executable's exit code | `bspm build examples/tests --project` | `bspm test -C examples/tests` |
 | `project-config` | Optional `bspm.build` project config with cross-target module and link dependency consumption | `cd examples/project-config && bspm build` | `cd examples/project-config && bspm run` |
 | `module-partitions` | Primary interface, exported partition, internal partition, and implementation unit | `bspm build examples/module-partitions` | `bspm run examples/module-partitions` |
 | `registry-package` | Exact central-registry dependency, namespaced target, and public include propagation | `bspm build examples/registry-package --project` | `cd examples/registry-package && bspm run` |

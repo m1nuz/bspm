@@ -1,0 +1,5 @@
+project arithmetic
+default math
+
+target math lib --lib -o math --public-include .
+target math-tests tests --test --depends math
