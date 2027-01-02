@@ -7,6 +7,7 @@
 - [Add a package to a folder project](#add-a-package-to-a-folder-project)
 - [Use packages in configured projects](#use-packages-in-configured-projects)
 - [Use a header-only package](#use-a-header-only-package)
+- [Expose GLM through a library](#expose-glm-through-a-library)
 - [Share fmt with spdlog](#share-fmt-with-spdlog)
 - [Run a Catch2 test](#run-a-catch2-test)
 - [Call zlib from C++](#call-zlib-from-c)
@@ -109,6 +110,30 @@ The manifest supplies `require nlohmann-json 3.12.0#0`. In a configured
 project add `--depends @nlohmann-json` or `--depends nlohmann-json::json`
 to the consuming target as well. An offline prebuild can record a package
 receipt without creating an empty archive.
+
+## Expose GLM through a library
+
+The [GLM example](../examples/registry-glm) declares `require glm 1.0.3#0`
+in its manifest. The `geometry` library uses GLM types in its public header.
+The application depends only on `geometry` and inherits both include paths.
+
+```text
+target geometry geometry --lib -o geometry --public-include include --depends @glm
+target app app --bin -o registry-glm --depends geometry
+```
+
+From the BSPM checkout, use a [source build](../README.md#build-from-source)
+with header-only support to install the [published GLM package](https://github.com/m1nuz/bspm-registry/tree/80edaf7f5aa353b860290b10160a414811fd2bc9/packages/glm/1.0.3).
+
+```console
+bspm install -C examples/registry-glm
+bspm build examples/registry-glm --project --locked --offline
+cd examples/registry-glm
+bspm run
+```
+
+The program prints `registry-glm: 42`. Only `geometry` needs an archive.
+The GLM package exports headers and compiles no sources.
 
 ## Share fmt with spdlog
 

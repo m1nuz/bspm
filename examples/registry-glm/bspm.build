@@ -1,0 +1,5 @@
+project registry-glm
+default app
+
+target geometry geometry --lib -o geometry --public-include include --depends @glm
+target app app --bin -o registry-glm --depends geometry
