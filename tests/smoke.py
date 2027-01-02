@@ -580,6 +580,33 @@ def assert_compiler_diagnostics(bspm: Path, workspace: Path, toolchain: Toolchai
     expect("ar was not found" in error and "binutils" in error, "explain how to supply the archiver")
 
 
+def assert_msvc_charset(bspm: Path, workspace: Path) -> None:
+    app = workspace / "charset"
+    (app / "src").mkdir(parents=True)
+    (app / "include").mkdir()
+    (app / "src/main.cpp").write_text(
+        'static_assert(sizeof("\u00e9") == 3);\nint main() {}\n', encoding="utf-8")
+    config = app / "bspm.build"
+    project = "default app\ntarget app src --depends headers\ntarget headers . --header-only --public-include include"
+    config.write_text(project + "\n")
+    env = {key: value for key, value in os.environ.items() if key.upper() not in ("CL", "_CL_")}
+    command = [bspm, "build", "-c", "msvc"]
+    built = run([*command, "-v"], cwd=app, env=env)
+    expect("/utf-8" in built.stdout, "MSVC should default to UTF-8 for source and execution")
+    run([bspm, "compile-commands", "-c", "msvc"], cwd=app, env=env)
+    entry, = json.loads((app / "compile_commands.json").read_text())
+    expect(entry["command"].count("/utf-8") == 1, "record the MSVC default once")
+    for flag in ("/source-charset:.1252", "-execution-charset:utf-8", "/utf-8"):
+        plan = run([*command, "--dry-run", "--compile-flag", flag], cwd=app, env=env).stdout
+        expect(flag in plan and plan.count("/utf-8") == int(flag == "/utf-8"), "respect explicit charset")
+    for key in ("CL", "_CL_"):
+        plan = run([*command, "--dry-run"], cwd=app, env={**env, key: "/nologo /source-charset:utf-8"}).stdout
+        expect("/utf-8" not in plan, f"respect {key} charset")
+    config.write_text(project + " --public-compile-flag /execution-charset:utf-8\n")
+    plan = run([*command, "--dry-run"], cwd=app, env=env).stdout
+    expect("/execution-charset:utf-8" in plan and "/utf-8" not in plan, "respect inherited charset")
+
+
 def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     simple = copy_fixture("simple-bin", workspace, suffix="-dry-run")
     simple_result = run(build_command(bspm, toolchain, simple, "--dry-run"))
@@ -2393,6 +2420,8 @@ def main() -> int:
 
         assert_cli_basics(bspm, toolchain)
         assert_compiler_diagnostics(bspm, workspace, toolchain)
+        if toolchain.name == "msvc":
+            assert_msvc_charset(bspm, workspace)
         assert_generated_project_scaffolds(bspm, workspace, toolchain)
         assert_package_input_protection(bspm, workspace)
         assert_manifest_resolution(bspm, workspace)

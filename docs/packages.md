@@ -7,6 +7,7 @@
 - [Add a package to a folder project](#add-a-package-to-a-folder-project)
 - [Use packages in configured projects](#use-packages-in-configured-projects)
 - [Use a header-only package](#use-a-header-only-package)
+- [Share fmt with spdlog](#share-fmt-with-spdlog)
 - [Declare requirements and version constraints](#declare-requirements-and-version-constraints)
 - [Choose a registry](#choose-a-registry)
 - [Inspect a solution without installing](#inspect-a-solution-without-installing)
@@ -106,6 +107,26 @@ The manifest supplies `require nlohmann-json 3.12.0#0`. In a configured
 project add `--depends @nlohmann-json` or `--depends nlohmann-json::json`
 to the consuming target as well. An offline prebuild can record a package
 receipt without creating an empty archive.
+
+## Share fmt with spdlog
+
+The [logging example](../examples/registry-spdlog) uses `fmt` directly
+and through `spdlog`. It needs a registry checkout containing the
+candidate `spdlog 1.17.0#0` recipe. From the BSPM repository, use a
+committed test registry at `../bspm-registry`.
+
+```console
+bspm lock -C examples/registry-spdlog --registry ../bspm-registry
+bspm install -C examples/registry-spdlog --locked --registry ../bspm-registry
+bspm build examples/registry-spdlog --project --locked --offline
+cd examples/registry-spdlog
+bspm run
+```
+
+Expect `registry-spdlog: 42`. The app pins `fmt 12.2.0#0`, which
+satisfies the recipe's `^12.2.0` constraint. Look for a single
+`package fmt` entry in `bspm.lock`. The recipe exports its external
+fmt settings to consumers, so the app needs no extra compiler flags.
 
 ## Declare requirements and version constraints
 

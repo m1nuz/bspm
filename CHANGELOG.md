@@ -6,6 +6,13 @@
   compiling sources or creating an archive.
 - A [JSON example](docs/packages.md#use-a-header-only-package) uses
   `nlohmann-json` 3.12.0 from a registry containing the new recipe.
+- A [logging example](docs/packages.md#share-fmt-with-spdlog) shares one
+  fmt installation between the application and spdlog.
+
+### Changed
+- MSVC builds default to [UTF-8](docs/usage.md#choose-a-compiler-and-build-mode)
+  for source and execution so fmt can compile on Windows. Explicit
+  charset flags take precedence.
 
 ## [0.1.1] - Downloadable binaries and portable starter projects
 

@@ -2680,6 +2680,27 @@ auto check_header_directories(const Context& context, const fs::path& root, cons
     return true;
 }
 
+auto msvc_charset_configured(const Context& context) -> bool {
+    auto is_charset = [](std::string_view flag) {
+        if (!flag.starts_with('/') && !flag.starts_with('-')) {
+            return false;
+        }
+        flag.remove_prefix(1);
+        return flag == "utf-8" || flag.starts_with("source-charset:") || flag.starts_with("execution-charset:");
+    };
+    auto contains_charset = [&](std::string_view flags) {
+        std::vector<std::string> tokens;
+        return split_argument_tokens(flags, tokens) && std::ranges::any_of(tokens, is_charset);
+    };
+    for (const auto* name : { "CL", "_CL_" }) {
+        if (const char* flags = std::getenv(name); flags && contains_charset(flags)) {
+            return true;
+        }
+    }
+    return std::ranges::any_of(context.user_cxx_flags, contains_charset)
+        || std::ranges::any_of(context.public_flags.compile, is_charset);
+}
+
 auto prepare_build_plan(Context& context, fs::path dir) -> bool {
     dir = !dir.empty() ? dir : ".";
 
@@ -2692,6 +2713,11 @@ auto prepare_build_plan(Context& context, fs::path dir) -> bool {
     configure_target_paths(context, search_path);
     if (context.target == Target::HeaderOnly) {
         return check_header_directories(context, context.source_dir);
+    }
+
+    // Check after merging dependencies so public charset flags take precedence.
+    if (context.compiler == Compiler::MSVC && !msvc_charset_configured(context)) {
+        context.cpp_flags += " /utf-8";
     }
 
     std::vector<fs::directory_entry> entries;

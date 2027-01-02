@@ -49,6 +49,13 @@ bspm build hello --debug
 bspm build hello --release
 ```
 
+MSVC builds default to [`/utf-8`](https://learn.microsoft.com/en-us/cpp/build/reference/utf-8-set-source-and-executable-character-sets-to-utf-8)
+for source and execution. BSPM omits this default when it sees `/utf-8`,
+`/source-charset:` or `/execution-charset:` in private or public compiler
+flags, including inherited flags, or in [`CL` or `_CL_`](https://learn.microsoft.com/en-us/cpp/build/reference/cl-environment-variables).
+For a legacy source encoding, specify the charset explicitly. For example,
+`--compile-flag /source-charset:.1252` selects Windows-1252 source text.
+
 Release mode enables optimization and defines `NDEBUG`. Check that the
 selected compiler and its associated tools are available:
 
