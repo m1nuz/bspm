@@ -199,6 +199,10 @@ struct CompileUnit {
     std::string module_name;
     ModuleUnitKind module_kind { ModuleUnitKind::None };
 
+    auto is_c_source() const -> bool {
+        return file_path.extension() == ".c";
+    }
+
     auto get_dependencies() const -> std::unordered_set<std::string> {
         std::unordered_set<std::string> all_deps = imports;
         all_deps.insert(module_imports.begin(), module_imports.end());
@@ -262,6 +266,7 @@ struct Context {
     std::string cc { "gcc" };
     std::string cpp_c { "g++" };
     std::string cpp_standard { "-std=c++23" };
+    std::string c_flags;
     std::string cpp_flags;
     std::string ld_flags { "-lstdc++exp" };
     std::string object_extension { ".o" };
@@ -416,6 +421,7 @@ struct CompileCommandEntry {
 };
 
 struct SourceCompilePlan {
+    std::string_view compiler;
     std::vector<std::string> args;
     fs::path output;
     fs::path depfile;
@@ -679,6 +685,7 @@ auto doctor_command(Context& context) -> bool {
         }
     } else if (context.compiler == Compiler::Clang) {
         check_tool("C++ compiler", context.cpp_c);
+        check_tool("C compiler", context.cc);
         check_tool("static library archiver", "ar");
         print_doctor_check("note", "modules", "Clang C++ module support is enabled with -fprebuilt-module-path");
     } else {
@@ -1769,6 +1776,10 @@ static auto process_units_imports(Context& context, const std::vector<fs::direct
             unit.relative_path = unit.file_path.filename();
         }
         unit.file_name = unit.relative_path.generic_string();
+        if (unit.is_c_source()) {
+            context.compile_units.push_back(std::move(unit));
+            continue;
+        }
 
         auto [library_names, std_module_names, module_names] = extract_import_names_from_file(entry.path().string());
         const auto declaration = extract_module_declaration_from_file(entry.path().string());
@@ -2504,7 +2515,7 @@ auto is_ignored_source_directory(const fs::path& path) -> bool {
 
 auto is_source_file(const fs::path& path) -> bool {
     const auto extension = path.extension().string();
-    return extension == ".cpp" || extension == ".cc" || extension == ".cxx" || extension == ".c++"
+    return extension == ".c" || extension == ".cpp" || extension == ".cc" || extension == ".cxx" || extension == ".c++"
         || is_module_interface_extension(extension);
 }
 
@@ -2735,6 +2746,7 @@ auto prepare_build_plan(Context& context, fs::path dir) -> bool {
     // Check after merging dependencies so public charset flags take precedence.
     if (context.compiler == Compiler::MSVC && !msvc_charset_configured(context)) {
         context.cpp_flags += " /utf-8";
+        context.c_flags += " /utf-8";
     }
 
     std::vector<fs::directory_entry> entries;
@@ -2804,7 +2816,8 @@ auto print_build_graph(const Context& context, std::string_view target_name = {}
     std::println("units:");
     for (std::size_t index = 0; index < context.compile_units.size(); ++index) {
         const auto& unit = context.compile_units[index];
-        std::println("  {}. {} [{}]", index + 1, unit.file_name, module_unit_kind_name(unit.module_kind));
+        std::println("  {}. {} [{}]", index + 1, unit.file_name,
+            unit.is_c_source() ? "C" : module_unit_kind_name(unit.module_kind));
         if (!unit.module_name.empty()) {
             std::println("    provides: {}", unit.module_name);
         }
@@ -3068,6 +3081,7 @@ auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index
 
     if (unit.is_importable_module_unit() && context.compiler == Compiler::Clang) {
         SourceCompilePlan plan {
+            .compiler = context.cpp_c,
             .args = {
                 context.cpp_standard,
                 context.cpp_flags,
@@ -3088,11 +3102,11 @@ auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index
         return plan;
     }
 
+    const bool c_source = unit.is_c_source();
+    const auto c_standard = context.compiler == Compiler::MSVC ? "/std:c17" : "-std=c17";
     SourceCompilePlan plan {
-        .args = {
-            context.cpp_standard,
-            context.cpp_flags,
-        },
+        .compiler = c_source ? context.cc : context.cpp_c,
+        .args = { c_source ? c_standard : context.cpp_standard, c_source ? context.c_flags : context.cpp_flags },
         .output = unit_object_path,
         .depfile = compile_depfile_path(unit_object_path),
     };
@@ -3131,11 +3145,13 @@ auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index
 
     if (context.compiler == Compiler::MSVC) {
         plan.args.push_back(std::string { "/c" });
-        plan.args.push_back(std::string { "/TP" });
-        append_msvc_import_args(plan.args, context, unit);
+        plan.args.push_back(c_source ? "/TC" : "/TP");
+        if (!c_source) {
+            append_msvc_import_args(plan.args, context, unit);
+        }
         plan.args.push_back(quote_arg("/Fo" + unit_object_path.string()));
         plan.args.push_back(path_arg(unit.file_path));
-    } else if (context.compiler == Compiler::Clang) {
+    } else if (context.compiler == Compiler::Clang && !c_source) {
         plan.args.push_back("-Wno-experimental-header-units");
         append_clang_unit_import_args(plan.args, context, unit, unit_index);
         append_non_msvc_depfile_args(plan.args, plan.depfile);
@@ -3190,7 +3206,7 @@ auto append_compile_commands(const Context& context, std::vector<CompileCommandE
     for (std::size_t unit_index = 0; unit_index < context.compile_units.size(); ++unit_index) {
         const auto& unit = context.compile_units[unit_index];
         const auto plan = source_compile_plan_for_unit(context, unit_index);
-        const auto invocation = make_process_invocation(context, context.cpp_c, plan.args);
+        const auto invocation = make_process_invocation(context, plan.compiler, plan.args);
         if (invocation.executable.empty()) {
             return false;
         }
@@ -3256,7 +3272,7 @@ auto compile_unit(Context& context, std::size_t unit_index) -> bool {
     const bool precompile = context.compiler == Compiler::Clang && unit.is_importable_module_unit();
     auto outputs = precompile ? std::vector<fs::path> { plan.output } : compile_unit_outputs(context, unit, plan.output);
     outputs.push_back(plan.depfile);
-    if (!execute_incremental_command(context, context.cpp_c, plan.args, outputs, inputs,
+    if (!execute_incremental_command(context, plan.compiler, plan.args, outputs, inputs,
             precompile ? unit.file_name + " module" : unit.file_name, plan.depfile)) {
         return false;
     }
@@ -3967,30 +3983,20 @@ auto configure_target_paths(Context& context, const fs::path& source_dir) -> voi
         / (std::string { compiler_build_name(context) } + "-" + std::string { build_mode_name(context) });
 }
 
-auto append_build_mode_flags(Context& context) -> void {
+auto append_profile_flags(Context& context) -> void {
+    std::string flags;
     if (context.compiler == Compiler::MSVC) {
-        if (context.debug) {
-            context.cpp_flags += " /Zi /FS";
-        } else {
-            context.cpp_flags += " /O2 /DNDEBUG";
-        }
+        flags = context.debug ? " /Zi /FS" : " /O2 /DNDEBUG";
     } else {
-        if (context.debug) {
-            context.cpp_flags += " -g";
-        } else {
-            context.cpp_flags += " -O2 -DNDEBUG";
-        }
-    }
-}
-
-auto append_target_compile_flags(Context& context) -> void {
+        flags = context.debug ? " -g" : " -O2 -DNDEBUG";
 #if !defined(_WIN32) && !defined(_WIN64)
-    if (context.target == Target::Shared && context.compiler != Compiler::MSVC) {
-        context.cpp_flags += " -fPIC";
-    }
-#else
-    (void)context;
+        if (context.target == Target::Shared) {
+            flags += " -fPIC";
+        }
 #endif
+    }
+    context.c_flags = context.compiler == Compiler::MSVC ? "/nologo" + flags : flags;
+    context.cpp_flags += flags;
 }
 
 auto output_has_library_prefix(const fs::path& path) -> bool {
@@ -4287,8 +4293,7 @@ auto finalize_build_context(Context& context) -> void {
         context.output_name.clear();
         return;
     }
-    append_build_mode_flags(context);
-    append_target_compile_flags(context);
+    append_profile_flags(context);
     normalize_output_name(context);
 }
 
@@ -6601,14 +6606,20 @@ auto package_cache_path(const ProjectConfig& project, const LockEntries& entries
 
 auto package_profile(const Context& context) -> std::string {
     PackageFingerprint compiler;
-    auto executable = find_executable_on_path(context.cpp_c);
-    if (executable.empty()) {
-        executable = context.msvc_dev_cmd;
+    auto add_driver = [&](const std::string& driver) {
+        auto executable = find_executable_on_path(driver);
+        if (executable.empty()) {
+            executable = context.msvc_dev_cmd;
+        }
+        std::error_code ec;
+        compiler.add(executable.generic_string());
+        compiler.add(std::to_string(fs::last_write_time(executable, ec).time_since_epoch().count()));
+        compiler.add(std::to_string(fs::file_size(executable, ec)));
+    };
+    add_driver(context.cpp_c);
+    if (context.cc != context.cpp_c) {
+        add_driver(context.cc);
     }
-    std::error_code ec;
-    compiler.add(executable.generic_string());
-    compiler.add(std::to_string(fs::last_write_time(executable, ec).time_since_epoch().count()));
-    compiler.add(std::to_string(fs::file_size(executable, ec)));
     compiler.add(std::to_string(sizeof(void*)));
 #if defined(__aarch64__) || defined(_M_ARM64)
     compiler.add("arm64");

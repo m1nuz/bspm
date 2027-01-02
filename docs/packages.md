@@ -9,6 +9,7 @@
 - [Use a header-only package](#use-a-header-only-package)
 - [Share fmt with spdlog](#share-fmt-with-spdlog)
 - [Run a Catch2 test](#run-a-catch2-test)
+- [Call zlib from C++](#call-zlib-from-c)
 - [Declare requirements and version constraints](#declare-requirements-and-version-constraints)
 - [Choose a registry](#choose-a-registry)
 - [Inspect a solution without installing](#inspect-a-solution-without-installing)
@@ -173,6 +174,23 @@ bspm test catch-tests --locked --offline
 
 The first [test run](projects.md#run-tests) should report two passing
 executables. The second should run only `catch-tests`.
+
+## Call zlib from C++
+
+The [zlib example](../examples/registry-zlib) needs a CLI built from
+source with [C17 support](usage.md#discover-sources) and a registry
+containing `zlib 1.4.0#0`. From the BSPM checkout, install the package
+once, then build offline.
+
+```console
+bspm install -C examples/registry-zlib
+bspm build examples/registry-zlib --locked --offline
+bspm run examples/registry-zlib
+```
+
+The C++ program compresses a buffer, decompresses it, compares every
+byte and prints `registry-zlib: 1.4`. The registry records upstream
+version `1.4` as `1.4.0` to supply the patch component.
 
 ## Declare requirements and version constraints
 

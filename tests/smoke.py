@@ -1774,6 +1774,46 @@ def assert_parallel_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> 
         expect("provider is missing" in missing.stdout, "a stale GCM must not supply a removed module")
 
 
+def assert_c_sources(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    fixture = workspace / "mixed sources"
+    (fixture / "include").mkdir(parents=True)
+    header = fixture / "include/value.h"
+    header.write_text("#define VALUE 40\n")
+    (fixture / "part.c").write_text(
+        "#if defined(__cplusplus) || __STDC_VERSION__ < 201710L\n#error expected C17\n#endif\n"
+        "#if 0\nimport :not_a_partition;\n#endif\n"
+        "#include <value.h>\nint answer(void) { return VALUE + OFFSET; }\n"
+    )
+    (fixture / "part.cpp").write_text(
+        '#include <cstdio>\nextern "C" int answer(void);\n'
+        'int main() { std::printf("%d\\n", answer()); }\n'
+    )
+    args = [fixture, "-c", toolchain.bspm_selector, "--include", "include", "--define", "OFFSET=2"]
+    graph = run([bspm, "graph", *args]).stdout
+    expect("part.c [C]" in graph and "not_a_partition" not in graph, graph)
+    run([bspm, "compile-commands", *args])
+    entries = {Path(e["file"]).name: e for e in json.loads((fixture / "compile_commands.json").read_text())}
+    c = entries["part.c"]["command"]
+    cpp = entries["part.cpp"]["command"]
+    expect(entries["part.c"]["output"] != entries["part.cpp"]["output"], "preserve .c and .cpp suffixes")
+    expect("std:c++" in cpp or "std=c++" in cpp, cpp)
+    expect(all(flag not in c for flag in ("std:c++", "std=c++", "-fmodules", "/EHsc", "/TP")), c)
+    if toolchain.name == "msvc":
+        expect("/TC" in c and "/std:c17" in c and "/sourceDependencies" in c, c)
+    else:
+        driver = "gcc" if toolchain.name == "gcc" else "clang"
+        expect(c.startswith(driver + " ") and "-std=c17" in c and "-MF" in c, c)
+    build = [bspm, "build", *args, "-j", "2", "-v"]
+    expect(c in run([*build, "--dry-run"]).stdout, "dry run should match C compiler database")
+    expect(c in run(build).stdout, "actual C command should match compiler database")
+    expect(run([bspm, "run", fixture]).stdout.strip() == "42", "C++ calls the C function")
+    expect("command:" not in run(build).stdout, "mixed build should be current")
+    header.write_text("#define VALUE 100\n")
+    out = run(build).stdout
+    expect("up to date: part.cpp" in out and c in out, "only the C source needs recompilation")
+    expect(run([bspm, "run", fixture]).stdout.strip() == "102", "relink changed C object")
+
+
 def assert_object_paths(bspm: Path, workspace: Path, toolchain: Toolchain, level: Level) -> None:
     for jobs in ("1", "2"):
         fixture = copy_fixture("multi-source", workspace, suffix=f"-object-paths-{jobs}")
@@ -2493,6 +2533,7 @@ def main() -> int:
         if toolchain.name == "clang":
             assert_clang_header_units(bspm, workspace, toolchain, level)
         assert_shared_target_paths(bspm, workspace, toolchain)
+        assert_c_sources(bspm, workspace, toolchain)
         assert_object_paths(bspm, workspace, toolchain, level)
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)

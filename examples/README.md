@@ -20,6 +20,7 @@ capability. Automated smoke coverage lives separately under `tests/`.
 | `registry-package` | Exact central-registry dependency, namespaced target, and public include propagation | `bspm build examples/registry-package --project` | `cd examples/registry-package && bspm run` |
 | [`registry-json`](../docs/packages.md#use-a-header-only-package) | Header-only JSON dependency | After installation, `bspm build examples/registry-json --locked --offline` | `bspm run examples/registry-json` |
 | [`registry-spdlog`](../docs/packages.md#share-fmt-with-spdlog) | Direct and transitive fmt dependencies | After installation, `bspm build examples/registry-spdlog --project --locked --offline` | `cd examples/registry-spdlog && bspm run` |
+| [`registry-zlib`](../docs/packages.md#call-zlib-from-c) | Link a C library into a C++ application | After installation, `bspm build examples/registry-zlib --locked --offline` | `bspm run examples/registry-zlib` |
 
 ## Notes
 

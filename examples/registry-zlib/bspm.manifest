@@ -1,0 +1,5 @@
+format 1
+package registry-zlib
+version 0.1.0
+
+require zlib 1.4.0#0

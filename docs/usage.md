@@ -136,8 +136,8 @@ For projects that link an application to libraries, use
 
 ## Discover sources
 
-`bspm` scans target directories recursively for `.cpp`, `.cc`, `.cxx`, `.c++`,
-`.cppm`, `.ixx`, and `.mpp` files. A target can therefore use nested folders:
+`bspm` scans target directories recursively for `.c`, `.cpp`, `.cc`, `.cxx`,
+`.c++`, `.cppm`, `.ixx`, and `.mpp` files. A target can use nested folders.
 
 ```text
 hello/
@@ -149,6 +149,18 @@ hello/
 
 Generated directories such as `build/`, `.cache/`, and `gcm.cache/`, as well
 as directories whose names start with `.`, are skipped during discovery.
+
+The current source build compiles lowercase `.c` files as C17. Select
+`-c g++` for GCC (`gcc` and `g++`), `-c clang++` for Clang (`clang` and
+`clang++`), or `-c msvc` for `cl` with `/TC` on C files. Executables
+still link with the C++ driver. Use `extern "C"` in C++ declarations of
+C functions. See the [zlib example](packages.md#call-zlib-from-c).
+
+Explicit compiler flags, including `--cxxflag` (an alias of
+`--compile-flag`), apply to every source in a target. Keep flags
+compatible with both languages or put the C files in a separate
+library target. Use `--exclude` for previously ignored C sources
+you want to keep out of the build.
 
 Use `--source` to select files or directories, and `--exclude` to omit them.
 Paths are relative to the target root; repeat the flags for multiple paths:

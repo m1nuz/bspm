@@ -62,12 +62,16 @@ jobs:
         env:
           CXX: ${{ matrix.cxx }}
         run: |
-          # CXX builds BSPM. BSPM launches g++ or clang++ by its unversioned name.
+          # BSPM invokes both drivers by their unversioned names.
           driver="${CXX%-*}"
+          cc=clang
+          if [[ "$driver" == g++ ]]; then cc=gcc; fi
           mkdir -p "$RUNNER_TEMP/bspm-bin"
           ln -s "$(command -v "$CXX")" "$RUNNER_TEMP/bspm-bin/$driver"
+          ln -s "$(command -v "$cc-${CXX##*-}")" "$RUNNER_TEMP/bspm-bin/$cc"
           export PATH="$RUNNER_TEMP/bspm-bin:$PATH"
           "$driver" --version
+          "$cc" --version
           echo '#include <version>' | "$driver" -std=c++23 -x c++ -E -dM - |
             grep -E '^#define (_GLIBCXX_RELEASE|__GLIBCXX__|_LIBCPP_VERSION) '
           python3 tests/smoke.py --toolchain ${{ matrix.toolchain }} --level core --fmt-consumer
