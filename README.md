@@ -24,12 +24,13 @@ Install a [release binary](#install-a-release-binary) or build BSPM from
 ## Features
 
 - Recursive source discovery, C++ modules and partitions, and header units.
-- [C17 and C++ sources](docs/usage.md#discover-sources) in the same target (unreleased).
+- [C17 and C++ sources](docs/usage.md#discover-sources) in the same target.
 - Executable, static library, and shared library targets with GCC, Clang, or MSVC.
-- [Header-only targets](docs/projects.md#header-only-targets) for local libraries and packages (unreleased).
+- [Header-only targets](docs/projects.md#header-only-targets) for local libraries and packages.
+- [Platform-specific definitions and system libraries](docs/projects.md#platform-specific-linking) for Windows and Linux.
 - Debug and release profiles, incremental rebuilds, and parallel compilation.
 - Optional multi-target projects with module, library, and public include dependencies.
-- [Run test executables](docs/projects.md#run-tests) with `bspm test` (unreleased).
+- [Run test executables](docs/projects.md#run-tests) with `bspm test`.
 - Source packages from Git registries, version constraints, and reproducible lockfiles.
 - [Offline installation and package prebuilds](docs/packages.md#install-offline) for folder and configured projects.
 - [Local publishing](docs/registries.md#publish-a-version) with a preview and optional baseline updates.
@@ -43,13 +44,15 @@ into the same directory and run the commands below from there.
 
 | Platform | Archive | SHA-256 checksum |
 | --- | --- | --- |
-| Windows x86-64 | `bspm-0.1.1-windows-x86_64.zip` | `bspm-0.1.1-windows-x86_64.zip.sha256` |
-| Linux x86-64 | `bspm-0.1.1-linux-x86_64.tar.gz` | `bspm-0.1.1-linux-x86_64.tar.gz.sha256` |
+| Windows x86-64 | `bspm-0.2.0-windows-x86_64.zip` | `bspm-0.2.0-windows-x86_64.zip.sha256` |
+| Linux x86-64 | `bspm-0.2.0-linux-x86_64.tar.gz` | `bspm-0.2.0-linux-x86_64.tar.gz.sha256` |
 
-For a later release, replace `0.1.1` with its tag. Version 0.1.0 ships as source only.
+These commands use `0.2.0`. For another release, substitute its tag.
+Version 0.1.0 ships as source only.
 
 Each archive contains BSPM and its license. Install a C++ compiler and
-build tools for your projects, plus Git to fetch registry packages.
+build tools for your projects, a C compiler for C sources and Git to
+fetch registry packages.
 For other platforms, [build from source](#build-from-source).
 
 ### Windows x86-64
@@ -58,7 +61,7 @@ The Windows executable links the MSVC runtime statically. Run the following in
 Developer PowerShell for Visual Studio 2022 with the C++ tools installed.
 
 ```powershell
-$version = '0.1.1'
+$version = '0.2.0'
 $archive = "bspm-$version-windows-x86_64.zip"
 $expected = ((Get-Content "$archive.sha256" -Raw -ErrorAction Stop) -split '\s+')[0]
 if ((Get-FileHash $archive -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
@@ -75,10 +78,11 @@ bspm doctor -c msvc
 
 The tarball targets Ubuntu 24.04 with glibc. The executable links
 libgcc and libstdc++ statically. The starter was tested with
-GCC 14 available as `g++` on `PATH`.
+GCC 14 available as `g++` on `PATH`. For projects using named modules
+or header units, use GCC 15 or newer or a compatible Clang toolchain.
 
 ```sh
-version=0.1.1
+version=0.2.0
 archive="bspm-$version-linux-x86_64.tar.gz"
 bin="$HOME/.local/opt/bspm/$version"
 sha256sum --check "$archive.sha256" &&

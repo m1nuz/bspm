@@ -6,8 +6,7 @@ is self-contained. You can copy this directory anywhere with its
 
 ## Try the sample
 
-Use BSPM built from current source on your `PATH`. The 0.1.1 release
-predates `bspm test` and header-only packages. Use a C++23 compiler
+Put BSPM 0.2.0 or later on your `PATH`. Use a C++23 compiler
 with named module support, such as GCC 15, Clang 21 or MSVC 19.44.
 Run the following commands from this directory.
 

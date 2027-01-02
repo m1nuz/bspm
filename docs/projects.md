@@ -119,7 +119,7 @@ target math lib --lib -o math --public-include .
 target math-tests tests --test --depends math
 ```
 
-From the BSPM checkout, try these commands with a build from source.
+From the BSPM checkout, try these commands with BSPM 0.2.0 or later.
 
 ```console
 bspm test -C examples/tests

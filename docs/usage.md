@@ -150,7 +150,7 @@ hello/
 Generated directories such as `build/`, `.cache/`, and `gcm.cache/`, as well
 as directories whose names start with `.`, are skipped during discovery.
 
-The current source build compiles lowercase `.c` files as C17. Select
+BSPM 0.2.0 and later compile lowercase `.c` files as C17. Select
 `-c g++` for GCC (`gcc` and `g++`), `-c clang++` for Clang (`clang` and
 `clang++`), or `-c msvc` for `cl` with `/TC` on C files. Executables
 still link with the C++ driver. Use `extern "C"` in C++ declarations of

@@ -138,15 +138,13 @@ dependency chain. Put each declaration and import on its own line.
 
 ## Use a header-only package
 
-The [JSON example](../examples/registry-json) requires a build of BSPM
-with [header-only targets](projects.md#header-only-targets) and a registry
-checkout containing `nlohmann-json 3.12.0#0`. BSPM 0.1.1 predates this
-syntax. From the BSPM repository, use a committed copy of that registry
-at `../bspm-registry` for the first install.
+The [JSON example](../examples/registry-json) uses
+[header-only targets](projects.md#header-only-targets) in BSPM 0.2.0
+or later. From the BSPM checkout, install the pinned version from the
+public registry, then build offline.
 
 ```console
-bspm lock -C examples/registry-json --registry ../bspm-registry
-bspm install -C examples/registry-json --locked --registry ../bspm-registry
+bspm install -C examples/registry-json
 bspm build examples/registry-json --locked --offline
 bspm run examples/registry-json
 ```
@@ -168,8 +166,8 @@ target geometry geometry --lib -o geometry --public-include include --depends @g
 target app app --bin -o registry-glm --depends geometry
 ```
 
-From the BSPM checkout, use a [source build](../README.md#build-from-source)
-with header-only support to install the [published GLM package](https://github.com/m1nuz/bspm-registry/tree/80edaf7f5aa353b860290b10160a414811fd2bc9/packages/glm/1.0.3).
+From the BSPM checkout, use BSPM 0.2.0 or later to install the
+[published GLM package](https://github.com/m1nuz/bspm-registry/tree/80edaf7f5aa353b860290b10160a414811fd2bc9/packages/glm/1.0.3).
 
 ```console
 bspm install -C examples/registry-glm
@@ -185,9 +183,8 @@ The GLM package exports headers and compiles no sources.
 
 The [logging example](../examples/registry-spdlog) uses `fmt` directly
 and through `spdlog`. From the BSPM checkout, install `spdlog 1.17.0#0`
-from the public registry, then build offline. For MSVC, use a
-[source build](../README.md#build-from-source) with the
-[UTF-8 default](usage.md#choose-a-compiler-and-build-mode) added after 0.1.1.
+from the public registry, then build offline. With MSVC, BSPM 0.2.0
+defaults to [UTF-8](usage.md#choose-a-compiler-and-build-mode).
 
 ```console
 bspm install -C examples/registry-spdlog
@@ -203,8 +200,7 @@ fmt settings to consumers, so the app needs no extra compiler flags.
 
 ## Run a Catch2 test
 
-Use [BSPM 699bc9d](https://github.com/m1nuz/bspm/commit/699bc9d5f2d086694d75218382c28cb2b7b91c4b)
-or later for `bspm test`. The public registry provides
+Use BSPM 0.2.0 or later for `bspm test`. The public registry provides
 [`catch2 3.16.1#0`](https://github.com/m1nuz/bspm-registry/tree/e32ef7387e3c0193d1fb9924bcf8ee545ecfdbaf/packages/catch2/3.16.1).
 Start with a copy of
 [`examples/tests`](../examples/tests) and keep its plain C++ test.
@@ -248,10 +244,9 @@ executables. The second should run only `catch-tests`.
 
 ## Call zlib from C++
 
-The [zlib example](../examples/registry-zlib) needs a CLI built from
-source with [C17 support](usage.md#discover-sources) and a registry
-containing `zlib 1.4.0#0`. From the BSPM checkout, install the package
-once, then build offline.
+The [zlib example](../examples/registry-zlib) uses
+[C17 support](usage.md#discover-sources) in BSPM 0.2.0 or later.
+From the BSPM checkout, install `zlib 1.4.0#0` once, then build offline.
 
 ```console
 bspm install -C examples/registry-zlib
@@ -270,8 +265,7 @@ GLFW backend with OpenGL 3.3. It checks a pixel in a CPU image without
 opening a window. The recipe selects [system libraries](projects.md#platform-specific-linking)
 for Windows or Linux and uses raylib's bundled GLFW.
 
-Use a source build with platform-specific linking and a registry
-containing `raylib 6.2.0#0`. The 0.1.1 binaries predate these options.
+Use BSPM 0.2.0 or later with `raylib 6.2.0#0`.
 On Windows use MinGW-w64 or a Visual Studio environment with the Windows
 SDK. On Ubuntu install the X11 and OpenGL development packages first.
 

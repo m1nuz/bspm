@@ -1,4 +1,22 @@
-## Unreleased
+## [0.2.0] - Packages, tests and modules
+
+Run `bspm test` to build and run the test executables in a project.
+Try the [test report application](examples/test-report/README.md) to
+restore three locked packages, import a named module and run both tests
+offline. The [Windows and Linux x86-64 archives](README.md#install-a-release-binary)
+include the CLI and license. Verify the matching SHA-256 file before
+extracting the archive, then check that `bspm version` prints `bspm 0.2.0`.
+
+### Upgrading from 0.1.1
+
+Keep your existing manifest and lockfile. The CLI version and project
+version are independent. New projects still start at `0.1.0`.
+
+Source discovery now includes lowercase `.c` files. If a target's tree
+also contains unrelated C programs, use [source filters](docs/usage.md#discover-sources)
+to select the intended files. Install the matching C compiler for mixed
+projects. The GCC backend needs GCC 15 or newer for modules and header
+units. Ordinary projects can still use GCC 14.
 
 ### Added
 - A [standalone test report application](examples/test-report/README.md)
@@ -14,8 +32,11 @@
 - [Header-only targets](docs/projects.md#header-only-targets) in projects
   and package recipes export include paths and public flags without
   compiling sources or creating an archive.
-- A [JSON example](docs/packages.md#use-a-header-only-package) uses
-  `nlohmann-json` 3.12.0 from a registry containing the new recipe.
+- The [JSON](docs/packages.md#use-a-header-only-package) and
+  [GLM](docs/packages.md#expose-glm-through-a-library) examples consume
+  header-only packages from the public registry.
+- The [Catch2 walkthrough](docs/packages.md#run-a-catch2-test) runs a
+  framework test alongside a plain C++ executable.
 - A [logging example](docs/packages.md#share-fmt-with-spdlog) shares one
   fmt installation between the application and spdlog.
 
@@ -27,6 +48,8 @@
 - MSVC builds default to [UTF-8](docs/usage.md#choose-a-compiler-and-build-mode)
   for source and execution so fmt can compile on Windows. Explicit
   charset flags take precedence.
+- Package header checks resolve symbolic links and Windows short paths
+  before checking that exported directories stay inside the source tree.
 
 ## [0.1.1] - Downloadable binaries and portable starter projects
 
