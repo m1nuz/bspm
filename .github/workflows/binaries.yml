@@ -1,0 +1,107 @@
+name: Release binaries
+
+on:
+  push:
+    paths:
+      - .github/workflows/binaries.yml
+      - tests/release.py
+      - bspm.cpp
+      - CHANGELOG.md
+      - LICENSE
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build the Windows CLI
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          mkdir build
+          cl /std:c++latest /EHsc /nologo /O2 /MT bspm.cpp /Fobuild\bspm.obj /Febuild\bspm.exe
+      - name: Build the Linux CLI
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p build
+          g++-14 -std=c++23 -O2 -static-libgcc -static-libstdc++ bspm.cpp -lstdc++exp -o build/bspm
+          ldd build/bspm
+      - name: Check version and package the CLI
+        run: python -B tests/release.py pack
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bspm-${{ matrix.os }}
+          path: build/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: bspm-${{ matrix.os }}
+          path: build/dist
+      - name: Test the Windows download with MSVC
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          python -B tests/release.py verify
+      - name: Test the Linux download with GCC 14
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "$RUNNER_TEMP/drivers"
+          ln -s "$(command -v g++-14)" "$RUNNER_TEMP/drivers/g++"
+          export PATH="$RUNNER_TEMP/drivers:$PATH"
+          python3 -B tests/release.py verify
+
+  publish:
+    if: github.event_name == 'release'
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bspm-*
+          merge-multiple: true
+          path: dist
+      - name: Attach the verified archives and checksums to the published release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          windows="bspm-$TAG-windows-x86_64.zip"
+          linux="bspm-$TAG-linux-x86_64.tar.gz"
+          sha256sum --check "$windows.sha256" "$linux.sha256"
+          gh release upload "$TAG" "$windows" "$windows.sha256" "$linux" "$linux.sha256"

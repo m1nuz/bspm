@@ -1,5 +1,10 @@
 ## Unreleased
 
+### Added
+- Build Windows and Linux x86-64 CLI archives with SHA-256 checksums.
+  Test both [downloads](README.md#install-a-release-binary) on fresh
+  runners before attaching them to a published GitHub release.
+
 ### Fixed
 - Both `bspm init` layouts now print `Hello, world!` without requiring
   header units. Existing source files are preserved on reinitialization.

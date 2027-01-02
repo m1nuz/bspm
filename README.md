@@ -4,14 +4,15 @@
 
 An experimental, single-file tool for building C++ projects with modules.
 
-`bspm` is dependency-free: compile [`bspm.cpp`](bspm.cpp) with a C++23 compiler
-and use the resulting executable. Build a folder directly, add an optional
+Build BSPM from [`bspm.cpp`](bspm.cpp) with a C++23 compiler or install
+a release binary when available. Build a folder directly, add an optional
 `bspm.build` file for multiple targets, or consume registry packages with
 [`bspm.manifest`](docs/packages.md).
 
 ## Table of contents
 
 - [Features](#features)
+- [Install a release binary](#install-a-release-binary)
 - [Build from source](#build-from-source)
 - [Quick start](#quick-start)
 - [Documentation](#documentation)
@@ -30,12 +31,65 @@ and use the resulting executable. Build a folder directly, add an optional
 - [Local publishing](docs/registries.md#publish-a-version) with a preview and optional baseline updates.
 - Build graph inspection, compiler diagnostics, and compilation databases for editors.
 
+## Install a release binary
+
+**0.1.0 ships as source only.** For a [release](https://github.com/m1nuz/bspm/releases)
+with binaries, download the archive for your platform and its matching
+`.sha256` file into the same directory. Run the commands there, replacing
+the example version `0.1.1` with the release tag.
+
+Each archive contains BSPM and its license. Install a C++ compiler and
+build tools for your projects, plus Git to fetch registry packages.
+For other platforms, [build from source](#build-from-source).
+
+### Windows x86-64
+
+The Windows executable links the MSVC runtime statically. Run the following in
+Developer PowerShell for Visual Studio 2022 with the C++ tools installed.
+
+```powershell
+$version = '0.1.1'
+$archive = "bspm-$version-windows-x86_64.zip"
+$expected = ((Get-Content "$archive.sha256" -Raw -ErrorAction Stop) -split '\s+')[0]
+if ((Get-FileHash $archive -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
+    throw 'BSPM checksum mismatch'
+}
+$bin = Join-Path $HOME "bspm\$version"
+Expand-Archive -LiteralPath $archive -DestinationPath $bin -ErrorAction Stop
+$env:PATH = "$bin;$env:PATH"
+bspm version
+bspm doctor -c msvc
+```
+
+### Linux x86-64
+
+The tarball targets Ubuntu 24.04 with glibc. The executable links
+libgcc and libstdc++ statically. The starter was tested with
+GCC 14 available as `g++` on `PATH`.
+
+```sh
+version=0.1.1
+archive="bspm-$version-linux-x86_64.tar.gz"
+bin="$HOME/.local/opt/bspm/$version"
+sha256sum --check "$archive.sha256" &&
+  mkdir -p "$bin" &&
+  tar -xzf "$archive" -C "$bin" &&
+  export PATH="$bin:$PATH" &&
+  bspm version &&
+  bspm doctor -c g++
+```
+
+Both examples add the installation directory to `PATH` for the current
+shell. To keep it available, add that directory to your user `PATH`.
+Continue with the [quick start](#quick-start). For MSVC, use
+`bspm doctor -c msvc` and `bspm build hello -c msvc`.
+
 ## Build from source
 
 Use a C++23 compiler and standard library with support for `<print>` and
 `<format>`. Module and standard-library import support also depends on the
 toolchain used to build your projects. Git is needed when fetching registry
-packages; Python is needed only to run the smoke tests.
+packages. The test and packaging scripts also use Python 3.
 
 From the repository root, choose one build command.
 
@@ -172,6 +226,11 @@ sources. The harness copies the example to a temporary folder, installs
 with `--locked`, builds offline and checks for `registry-package: 42` and
 an unchanged lockfile. Set `CXX` to select the compiler for BSPM itself.
 The example uses `g++` or `clang++` on `PATH`.
+
+The [binary workflow](.github/workflows/binaries.yml) builds both archives
+and tests the downloads on fresh runners. Branch and manual runs produce
+temporary artifacts. Publishing a GitHub release triggers the upload of
+the verified archives and checksums to that release.
 
 See the [changelog](CHANGELOG.md) for project history.
 
