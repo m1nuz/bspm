@@ -202,7 +202,7 @@ to include every configured target. Regenerate it after changing sources,
 target selection, or build options.
 
 `graph`, `compile-commands`, and `build --dry-run` still plan package
-dependencies when `bspm.deps` is present. They can fetch sources, populate
+dependencies when `bspm.manifest` is present. They can fetch sources, populate
 caches, and create a lockfile even though no compilation occurs.
 
 ## Run and clean
@@ -240,9 +240,19 @@ hello/build/
 └── msvc-debug/
 ```
 
-Only profiles you build are created. GCC and Clang write dependency files
-beside object files, so changes to included headers trigger recompilation of
-affected sources.
+Each profile keeps a `.bspm-state` file. GCC and Clang write Make
+dependency files and MSVC writes JSON with `/sourceDependencies`.
+Each source has its own `.d` report, including during parallel builds.
+Changing a header rebuilds the sources that include it. Changing only
+a linker flag reruns the affected links. Removing a source from a
+static library removes its object from the next archive.
+
+Run `bspm build -v` twice to check which steps BSPM reuses. Switching
+between `-j 1` and `-j 4` preserves reusable results. A dry run prints
+all commands and leaves the state file unchanged. An older state file
+or a failed build causes the next build to regenerate that profile.
+Run `bspm clean` after replacing a toolchain or restoring files with
+unchanged sizes and timestamps.
 
 GCC header units are cached under the profile's `gcm.cache/` directory. They
 are reused while the compiler command remains unchanged. Changing compiler

@@ -40,7 +40,10 @@ jobs:
           - name: ubuntu-clang-core
             os: ubuntu-24.04
             toolchain: clang
-          - name: windows-msvc-core
+          - name: windows-clang-full
+            os: windows-2022
+            toolchain: clang
+          - name: windows-msvc-full
             os: windows-2022
             toolchain: msvc
 
@@ -58,14 +61,14 @@ jobs:
         run: python3 tests/smoke.py --toolchain gcc --level core
 
       - name: Run Clang core smoke tests
-        if: matrix.toolchain == 'clang'
+        if: runner.os == 'Linux' && matrix.toolchain == 'clang'
         env:
           CXX: clang++-18
         run: python3 tests/smoke.py --toolchain clang --level core
 
-      - name: Run MSVC core smoke tests
-        if: matrix.toolchain == 'msvc'
+      - name: Run full smoke tests with the Windows SDK
+        if: runner.os == 'Windows'
         shell: cmd
         run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64
-          python tests\smoke.py --toolchain msvc --level core
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          python tests\smoke.py --toolchain ${{ matrix.toolchain }} --level full

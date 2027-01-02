@@ -21,7 +21,7 @@ capability. Automated smoke coverage lives separately under `tests/`.
 ## Notes
 
 - Add `-c g++`, `-c clang++`, or `-c msvc` to choose a compiler explicitly.
-- `simple` resolves fmt through `bspm.deps`, automatically attaches its default
+- `simple` resolves fmt through `bspm.manifest`, automatically attaches its default
   target to the implicit application target, and formats its output with
   `fmt::format`.
 - `nested-sources` is the example for nested source trees:
@@ -45,7 +45,7 @@ capability. Automated smoke coverage lives separately under `tests/`.
   detail.cppm  module math:detail;
   math.cpp     module math;
   ```
-- `registry-package` resolves `fmt 12.2.0#0` through `bspm.deps`, writes a
+- `registry-package` resolves `fmt 12.2.0#0` through `bspm.manifest`, writes a
   reproducible `bspm.lock`, caches its pinned Git source under `.bspm/`, and
   links the registry's `fmt::fmt` target into the example application. Its
   first build requires Git and network

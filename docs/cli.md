@@ -24,20 +24,23 @@ Quote paths or constraints containing spaces.
 
 | Command | Purpose |
 | --- | --- |
-| `bspm init <dir> [--project]` | Create a folder project, or a configured project with an `app` target |
+| `bspm init [dir] [--project]` | Create a folder project, or a configured project with an `app` target |
 | `bspm build [dir\|target\|all] [options]` | Compile and link the selected target and its dependencies |
 | `bspm run [dir\|target] [-v]` | Run an already-built executable |
 | `bspm clean [dir\|target\|all] [-v]` | Remove each selected target's `build/` directory |
 | `bspm graph [dir\|target\|all] [options]` | Print discovered targets, sources, modules, and imports |
 | `bspm compile-commands [dir\|target\|all] [options]` | Write `compile_commands.json` without compiling |
 | `bspm doctor [-c <compiler>] [-v]` | Check compiler and linker tool availability |
-| `bspm install [-C <project-dir>]` | Restore locked dependencies, or resolve and create a lockfile |
+| `bspm resolve [dir\|-C <project-dir>] [--registry <local-path>] [--locked]` | [Inspect dependency selections](packages.md#inspect-a-solution-without-installing) without fetching sources or writing files |
+| `bspm lock [dir\|-C <project-dir>] [--registry <local-path>] [--check\|--migrate\|--update]` | [Create, verify, migrate or refresh a lock](packages.md#verify-and-migrate-a-lockfile) using a local registry |
+| `bspm install [dir\|-C <dir>] [--registry <path>] [--source-dir <path>] [--locked] [--offline] [--prebuild] [-c <compiler>] [--debug\|--release] [-v]` | [Restore or prebuild packages](packages.md#install-and-lock-dependencies) for the selected profile |
 | `bspm update [package] [-C <project-dir>]` | Refresh all dependencies or one package's dependency closure |
 | `bspm add <package> [constraint] [-C <project-dir>]` | Add a direct requirement and resolve its dependencies |
 | `bspm remove <package> [-C <project-dir>]` | Remove a direct requirement and prune unreachable packages |
 | `bspm search [query] [-C <project-dir>]` | Search package names in the selected registry |
 | `bspm info <package> [-C <project-dir>]` | Show available versions and package metadata |
 | `bspm outdated [-C <project-dir>]` | Compare locked, compatible, and latest stable versions |
+| `bspm publish [dir\|-C <dir>] --registry <path> --source <https-url> --source-revision <commit> [--source-dir <path>] [--baseline] [--dry-run]` | [Publish a new version locally](registries.md#publish-a-version) from a pinned Git tree |
 | `bspm package validate [package-dir\|package.bspm]` | Validate a registry package version and its dependencies |
 | `bspm registry validate [registry-dir]` | Validate a registry, its baselines, and all package versions |
 | `bspm help [command]` | Show general or command-specific help |
@@ -63,10 +66,14 @@ is covered in [registry authoring](registries.md#validate-packages-and-registrie
 | `--release` | Enable optimization and define `NDEBUG` |
 | `-j <count>`, `--jobs <count>` | Set the positive compilation job count (default: `1`) |
 | `--dry-run` | Print compile and link commands without executing them |
+| `--locked` | Require a valid existing `bspm.lock` before restoring dependencies. Also supported by `graph` and `compile-commands`. |
+| `--offline` | Use local package inputs only. Combine with `--locked` to also forbid creating a lock. |
 | `--explain` | Print the discovered graph before building |
 | `--project` | Interpret the directory argument as a root containing a non-empty `bspm.build` |
-| `--cxxflag <flag>` | Append a compiler flag; repeatable |
-| `--ldflag <flag>` | Append a linker flag; repeatable |
+| `--cxxflag <flag>`, `--compile-flag <flag>` | Add a private compiler flag |
+| `--ldflag <flag>`, `--link-flag <flag>` | Add a private linker flag |
+| `--public-compile-flag <flag>` | Compile this target and its dependents with the flag |
+| `--public-link-flag <flag>` | Pass the flag to this target's link step and dependent link steps |
 | `--define <name[=value]>` | Add a preprocessor definition; repeatable |
 | `--include <dir>` | Add an include directory; repeatable |
 | `--public-include <dir>` | Add an include directory and export it to dependents; repeatable |
@@ -76,8 +83,9 @@ is covered in [registry authoring](registries.md#validate-packages-and-registrie
 
 Compiler aliases are `gcc` for `g++`, `clang` for `clang++`, and `cl` or
 `cl.exe` for `msvc`. Compiler selection takes one of these names, not an
-arbitrary executable path. Flags passed with `--cxxflag` and `--ldflag` must
-be appropriate for the selected toolchain.
+arbitrary executable path. Repeat each flag option as needed. Use flags
+appropriate for the selected toolchain. See [public build flags](projects.md#public-build-flags)
+for target scope and static library behavior.
 
 Without an explicit output name, a plain executable target uses `a.exe` on
 Windows or `a.out` on Unix-like systems. See
@@ -113,7 +121,7 @@ bspm clean all
 ```
 
 `-C` is supported by the package commands listed above, rather than as a
-global option. A folder with `bspm.deps` and no `bspm.build` is treated as an
+global option. A folder with `bspm.manifest` and no `bspm.build` is treated as an
 [implicit package-consuming application](packages.md#add-a-package-to-a-folder-project).
 
 ## Help and diagnostics

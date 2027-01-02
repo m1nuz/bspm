@@ -16,6 +16,7 @@ resolves source packages from a registry. Start with
 | Define several targets and their dependencies | [Project configuration](projects.md) |
 | Add, install, inspect, or update packages | [Using packages](packages.md) |
 | Write a package recipe or validate a registry | [Registry authoring](registries.md) |
+| Preview and publish a new package version locally | [Publish a version](registries.md#publish-a-version) |
 | Try working source examples | [Example catalog](../examples/README.md) |
 | Run the smoke tests | [Development and tests](../README.md#development-and-tests) |
 
@@ -24,8 +25,9 @@ resolves source packages from a registry. Start with
 | File or directory | Purpose |
 | --- | --- |
 | `bspm.build` | Optional target definitions and shared build options |
-| `bspm.deps` | Direct package requirements and an optional registry selection |
-| `bspm.lock` | Generated registry, package recipe, and source revision pins; commit this with `bspm.deps` |
+| `bspm.manifest` | Package name, version, optional registry and direct `require` entries |
+| `build.bspm` | Author's package recipe for local publishing |
+| `bspm.lock` | Generated registry, package recipe and source revision pins for the consumer |
 | `build/` | Generated outputs for each target, organized by compiler and build mode |
 | `.bspm/` | Generated registry and package caches; keep out of source control |
 | `compile_commands.json` | Compilation database generated on request for editor tooling |

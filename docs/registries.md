@@ -7,6 +7,7 @@
 - [Registry layout](#registry-layout)
 - [Package metadata and build recipes](#package-metadata-and-build-recipes)
 - [Defaults and exported targets](#defaults-and-exported-targets)
+- [Publish a version](#publish-a-version)
 - [Validate packages and registries](#validate-packages-and-registries)
 
 ## Registry layout
@@ -83,12 +84,21 @@ target answer . --lib -o answer \
 
 The target path `.` refers to the package source checkout, even when the
 recipe itself lives in the registry. `--public-include` makes the source's
-`include/` directory available to consumers.
+`include/` directory available to consumers. A recipe can also export
+[public build flags](projects.md#public-build-flags) with
+`--public-compile-flag` and `--public-link-flag`.
 
 Packages can declare transitive dependencies with `require` directives in
 `package.bspm`, using the same [constraints](packages.md#declare-requirements-and-version-constraints)
-as `bspm.deps`. Their build targets choose which dependencies to consume with
+as `bspm.manifest`. Their build targets choose which dependencies to consume with
 `--depends @package` or `--depends package::target`.
+
+For compatibility with older static library recipes, `dependency base ^1.0.0`
+also adds `@base` to the package's default target. Use `require` and explicit
+target references in new records. Declare a given dependency only once
+across both spellings. The resolver checks that each selected registry
+recipe is a file inside its package version directory. Source-owned recipes
+are checked after source checkout.
 
 ## Defaults and exported targets
 
@@ -118,6 +128,64 @@ target app app --bin -o demo --depends answer::answer
 
 `bspm` validates defaults and exports when importing the package, then expands
 `@answer` before planning the project.
+
+## Publish a version
+
+Start with an existing local registry containing `registry.bspm` and
+`baseline.bspm`. The baseline can be empty. In your author directory,
+create `bspm.manifest` with the package identity and any direct constraints.
+
+```text
+format 1
+package math
+version 2.0.0
+require base ^1.0.0
+```
+
+Create the registry recipe as `build.bspm`. The filename differs from
+the local project file `bspm.build`. This example assumes the registry
+already provides a compatible `base` package with a default target.
+
+```text
+project math
+target math . --lib -o math --source src/math.cpp --public-include include --depends @base
+```
+
+Use the full 40-digit hexadecimal ID of a commit in your local checkout.
+Substitute your own HTTPS repository URL and commit in this preview.
+
+```console
+bspm publish --registry ../registry --source https://example.org/math.git --source-revision <commit> --baseline --dry-run
+```
+
+The preview prints the proposed metadata, recipe and requested default
+pin. Review it, then repeat the command without `--dry-run` to write the
+files. Omit `--baseline` to leave the current default unchanged.
+
+- BSPM reads the author files from the current directory, a positional
+  directory or `-C <dir>`. To package a separate upstream checkout, pass
+  `--source-dir <mirrors>` with the repository at `<mirrors>/math`.
+  Only the pinned Git tree supplies sources and includes. The HTTPS URL
+  must omit credentials, query strings and fragments.
+- The explicit registry controls resolution. Publishing leaves the author's
+  lockfile untouched and preserves the manifest's `require` constraints.
+- Write the desired `--depends` edges in `build.bspm`. The published recipe
+  retains the exact target selections and comments in that file.
+- Each target must be a library with sources inside the pinned tree.
+  A single target is the automatic default. Use `default <target>`
+  with multiple targets. Publishing checks local inputs and resolves
+  metadata without downloading dependencies or running a compiler.
+
+The new directory `packages/math/2.0.0/` contains `package.bspm` and
+`build.bspm` at package revision zero. Existing version directories
+are protected, even if empty. BSPM reserves `.bspm.publish.tmp` in
+the registry during a write. If a requested baseline replacement fails,
+it tries to roll back the version. After an interruption inspect the
+version, baseline and staging directory before retrying.
+
+Review the Git changes and [validate the registry](#validate-packages-and-registries).
+Test a consumer against the committed registry before sharing it. BSPM
+leaves committing and pushing to the maintainer.
 
 ## Validate packages and registries
 

@@ -10,6 +10,7 @@
 - [Configuration syntax](#configuration-syntax)
 - [Target dependencies](#target-dependencies)
 - [Public include directories](#public-include-directories)
+- [Public build flags](#public-build-flags)
 
 ## Create a configured project
 
@@ -27,13 +28,14 @@ The generated layout is:
 hello-project/
 ├── .gitignore
 ├── bspm.build
-├── bspm.deps
+├── bspm.manifest
 └── app/
     └── main.cpp
 ```
 
-`bspm.build` defines `app` as the default executable target. `bspm.deps` starts
-empty; `bspm.lock` is created only after dependency resolution succeeds.
+`bspm.build` defines `app` as the default executable target. The generated
+`bspm.manifest` declares `package hello-project` and `version 0.1.0`.
+BSPM creates `bspm.lock` after resolving dependencies.
 
 ## Define targets
 
@@ -114,7 +116,7 @@ default for commands that do not name a target.
 
 Options are applied in this order: `common`, target-specific options, then
 CLI options. Later scalar choices, such as compiler or build mode, override
-earlier ones. Repeated `--cxxflag`, `--ldflag`, `--define`, `--include`,
+earlier ones. Repeated private and public flags, `--define`, `--include`,
 `--public-include`, `--source`, and `--exclude` options accumulate.
 
 Target options accept the [build flags](cli.md#build-options) plus repeated
@@ -150,7 +152,7 @@ select a package's default target:
 target app app --bin -o demo --depends @fmt
 ```
 
-Declare the package in `bspm.deps` as well. See [using packages](packages.md)
+Declare the package in `bspm.manifest` as well. See [using packages](packages.md)
 for a complete consumer example.
 
 ## Public include directories
@@ -167,3 +169,29 @@ target app app --bin -o demo --depends math
 Here both targets receive `libs/math/include` on their include path. An
 application depending on another library that depends on `math` also receives
 that path.
+
+## Public build flags
+
+Declare a flag on a target line when only that target needs it. Use a
+public flag when consumers need the same setting. For example, on a
+platform where GCC or Clang uses `-pthread`, a library can export both
+a header definition and a link requirement.
+
+```text
+project example
+default app
+target api api --lib -o api --compile-flag -DBUILDING_API --public-compile-flag -DAPI_LEVEL=2 --public-link-flag -pthread
+target adapter adapter --lib -o adapter --depends api
+target app app --bin -o demo --depends adapter
+```
+
+All three targets compile with `API_LEVEL=2`. Only `api` sees
+`BUILDING_API`. The final executable links with `-pthread`. Static
+archives receive no linker flags. A shared library uses its own private
+and public link flags and passes its public flags on to dependents.
+
+`--compile-flag` and `--link-flag` are aliases for `--cxxflag` and
+`--ldflag`. Settings in `common` or on a project build command apply
+to each target the invocation builds. BSPM keeps the first occurrence
+of identical inherited flags. It leaves conflicting definitions to
+the compiler. Use `--public-include` for a path relative to the provider.

@@ -1,3 +1,10 @@
-format 1
-registry https://github.com/m1nuz/bspm-registry.git e9b8a839136f5ba61d1c2c3f75f14f365f54f4a6
+format 2
+registry bspm git e9b8a839136f5ba61d1c2c3f75f14f365f54f4a6
+registry-source https://github.com/m1nuz/bspm-registry.git
+project simple 0.1.0
+require fmt
+
 package fmt 12.2.0#0 1be298e1bd68957e4cd352e1f676f00e07dcfb57
+source git https://github.com/fmtlib/fmt.git
+build registry packages/fmt/12.2.0/build.bspm
+recipe-fingerprint c2acc578e8fb4cb6

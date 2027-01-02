@@ -15,7 +15,9 @@
 #include <future>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <iterator>
+#include <sstream>
 #include <mutex>
 #include <print>
 #include <regex>
@@ -47,7 +49,7 @@ namespace fs = std::filesystem;
 enum class Target { Bin, Lib, Shared };
 enum class Compiler { GCC, Clang, MSVC };
 enum class ModuleUnitKind { None, PrimaryInterface, Implementation, PartitionInterface, InternalPartition };
-enum class PackageResolutionMode { UseLock, UpdateAll, UpdatePackage, ReconcileLock };
+enum class PackageResolutionMode { Inspect, UseLock, UpdateAll, UpdatePackage, ReconcileLock };
 
 constexpr char VersionTag[] = "version";
 constexpr char HelpTag[] = "help";
@@ -59,6 +61,11 @@ constexpr char DoctorTag[] = "doctor";
 constexpr char GraphTag[] = "graph";
 constexpr char CompileCommandsTag[] = "compile-commands";
 constexpr char InstallTag[] = "install";
+constexpr char PublishTag[] = "publish";
+constexpr char ResolveTag[] = "resolve";
+constexpr char LockTag[] = "lock";
+constexpr std::string_view OfflineOptTag { "--offline" };
+constexpr std::string_view LockedOptTag { "--locked" };
 constexpr char UpdateTag[] = "update";
 constexpr char AddTag[] = "add";
 constexpr char RemoveTag[] = "remove";
@@ -86,6 +93,9 @@ std::string_view commands[] {
     BuildTag,
     DoctorTag,
     InstallTag,
+    PublishTag,
+    ResolveTag,
+    LockTag,
     UpdateTag,
     AddTag,
     RemoveTag,
@@ -116,6 +126,10 @@ constexpr std::string_view DependsOptTag { "--depends" };
 constexpr std::string_view ProjectOptTag { "--project" };
 constexpr std::string_view JobsOptTag { "-j" };
 constexpr std::string_view LongJobsOptTag { "--jobs" };
+constexpr std::string_view CompileFlagOptTag { "--compile-flag" };
+constexpr std::string_view LinkFlagOptTag { "--link-flag" };
+constexpr std::string_view PublicCompileFlagOptTag { "--public-compile-flag" };
+constexpr std::string_view PublicLinkFlagOptTag { "--public-link-flag" };
 constexpr std::string_view CxxFlagOptTag { "--cxxflag" };
 constexpr std::string_view LdFlagOptTag { "--ldflag" };
 constexpr std::string_view DefineOptTag { "--define" };
@@ -125,8 +139,10 @@ constexpr std::string_view SourceOptTag { "--source" };
 constexpr std::string_view ExcludeOptTag { "--exclude" };
 constexpr std::string_view ChangeDirectoryOptTag { "-C" };
 constexpr std::string_view DefaultRegistryUrl { "https://github.com/m1nuz/bspm-registry.git" };
-constexpr std::string_view DependenciesFileName { "bspm.deps" };
+constexpr std::string_view RetiredDepsFileName { "bspm.deps" };
 constexpr std::string_view LockFileName { "bspm.lock" };
+constexpr std::string_view ManifestFileName { "bspm.manifest" };
+constexpr std::string_view LegacyDependenciesFileName { ".dependencies" };
 
 std::array BuildOpts {
     BinaryOptTag,
@@ -144,6 +160,10 @@ std::array BuildOpts {
     JobsOptTag,
     LongJobsOptTag,
     CxxFlagOptTag,
+    CompileFlagOptTag,
+    LinkFlagOptTag,
+    PublicCompileFlagOptTag,
+    PublicLinkFlagOptTag,
     LdFlagOptTag,
     DefineOptTag,
     IncludeOptTag,
@@ -220,7 +240,13 @@ struct ScopedCurrentPath {
     }
 };
 
+struct PublicFlags {
+    std::vector<std::string> compile;
+    std::vector<std::string> link;
+};
+
 struct Context {
+    PublicFlags public_flags;
 
     static constexpr std::string_view version { "0.0.6" };
     static constexpr std::string_view name { "bspm" };
@@ -238,6 +264,7 @@ struct Context {
     std::string output_name;
     fs::path source_dir;
     fs::path build_dir;
+    fs::path package_output;
     fs::path msvc_dev_cmd;
     std::vector<std::string> user_cxx_flags;
     std::vector<std::string> user_ld_flags;
@@ -254,7 +281,6 @@ struct Context {
     std::vector<std::string> dependency_import_std_modules;
     std::unordered_map<std::string, fs::path> gcc_header_unit_outputs;
     std::unordered_map<std::string, fs::path> dependency_module_artifacts;
-    std::vector<fs::path> dependency_gcc_cache_dirs;
     std::vector<fs::path> dependency_link_inputs;
     std::vector<fs::path> dependency_runtime_inputs;
     bool process_sys_imports { true };
@@ -276,6 +302,7 @@ struct Context {
 };
 
 struct TargetConfig {
+    bool package { false };
     std::string name;
     fs::path path;
     std::vector<std::string> common_build_options;
@@ -283,7 +310,17 @@ struct TargetConfig {
     std::vector<std::string> dependencies;
 };
 
+struct PackageOptions {
+    bool locked { false };
+    bool offline { false };
+    bool prebuild { false };
+    fs::path registry;
+    fs::path mirrors;
+    std::vector<std::string_view> profile;
+};
+
 struct ProjectConfig {
+    fs::path package_cache;
     std::string name;
     std::string default_target;
     fs::path root;
@@ -293,10 +330,10 @@ struct ProjectConfig {
 };
 
 struct BuiltTargetArtifacts {
+    PublicFlags public_flags;
     Compiler compiler { Compiler::GCC };
     bool debug { true };
     Target target { Target::Bin };
-    fs::path build_dir;
     fs::path output_path;
     std::unordered_map<std::string, fs::path> module_artifacts;
     std::vector<std::string> import_sys_headers;
@@ -307,9 +344,12 @@ struct BuiltTargetArtifacts {
 struct PackageRequirement {
     std::string name;
     std::string version;
+    bool implicit_target { false };
 };
 
 struct DependenciesConfig {
+    std::string name;
+    std::string version;
     std::string registry;
     std::vector<PackageRequirement> requirements;
 };
@@ -341,7 +381,18 @@ struct LockedPackage {
     std::string source_revision;
 };
 
+enum class LockLayout { GitV1, SnapshotV1, SnapshotV2, AnonymousV2, Current };
+using LockEntries = std::vector<std::vector<std::string>>;
+
 struct LockConfig {
+    LockLayout layout { LockLayout::Current };
+
+    auto requires_manifest_migration() const -> bool {
+        return layout != LockLayout::Current && layout != LockLayout::GitV1;
+    }
+
+    std::string original;
+    LockEntries entries;
     bool present { false };
     std::string registry_source;
     std::string registry_revision;
@@ -799,7 +850,12 @@ auto spawn_process(const std::string& executable, std::span<const std::string> a
         if (!command_line.empty()) {
             command_line.push_back(' ');
         }
-        command_line += quote_windows_process_arg(arg);
+        // cmd /S /C consumes one raw command string, including its inner path quotes.
+        if (executable == "cmd.exe" && args.size() == 4 && args[2] == "/C" && &arg == &argv_storage.back()) {
+            command_line += '"' + arg + '"';
+        } else {
+            command_line += quote_windows_process_arg(arg);
+        }
     }
 
     STARTUPINFOA startup_info {};
@@ -953,7 +1009,7 @@ auto load_build_state(Context& context) -> bool {
     }
 
     std::string line;
-    if (!std::getline(file, line) || line != "bspm-state-v1") {
+    if (!std::getline(file, line) || line != "bspm-state-v2") {
         return true;
     }
 
@@ -980,17 +1036,15 @@ auto load_build_state(Context& context) -> bool {
     return true;
 }
 
+auto write_text_file_atomically(const fs::path& path, std::string_view contents, std::string_view description) -> bool;
+auto install_temporary_file(const fs::path& temporary_path, const fs::path& path, std::string_view description) -> bool;
+
 auto save_build_state(Context& context) -> bool {
     if (context.dry_run || !context.build_state.dirty) {
         return true;
     }
 
-    std::ofstream file { context.build_state.path };
-    if (!file) {
-        std::println("Error: failed to write '{}'", context.build_state.path.string());
-        return false;
-    }
-
+    std::ostringstream file;
     std::vector<std::string> keys;
     keys.reserve(context.build_state.signatures.size());
     for (const auto& [key, _] : context.build_state.signatures) {
@@ -998,54 +1052,12 @@ auto save_build_state(Context& context) -> bool {
     }
     std::sort(std::begin(keys), std::end(keys));
 
-    file << "bspm-state-v1\n";
+    file << "bspm-state-v2\n";
     for (const auto& key : keys) {
         file << encode_state_field(key) << '\t' << encode_state_field(context.build_state.signatures[key]) << '\n';
     }
 
-    return true;
-}
-
-auto oldest_output_time(std::span<const fs::path> outputs, fs::file_time_type& oldest_time) -> bool {
-    bool found = false;
-    for (const auto& output : outputs) {
-        std::error_code ec;
-        if (!fs::is_regular_file(output, ec)) {
-            return false;
-        }
-
-        auto modified_at = fs::last_write_time(output, ec);
-        if (ec) {
-            return false;
-        }
-
-        if (!found || modified_at < oldest_time) {
-            oldest_time = modified_at;
-            found = true;
-        }
-    }
-
-    return found;
-}
-
-auto inputs_are_not_newer_than(const fs::file_time_type& output_time, std::span<const fs::path> inputs) -> bool {
-    for (const auto& input : inputs) {
-        if (input.empty()) {
-            continue;
-        }
-
-        std::error_code ec;
-        if (!fs::exists(input, ec)) {
-            return false;
-        }
-
-        auto modified_at = fs::last_write_time(input, ec);
-        if (ec || modified_at > output_time) {
-            return false;
-        }
-    }
-
-    return true;
+    return write_text_file_atomically(context.build_state.path, file.str(), "build state");
 }
 
 auto tokenize_depfile_dependencies(std::string_view dependencies) -> std::vector<std::string> {
@@ -1062,6 +1074,10 @@ auto tokenize_depfile_dependencies(std::string_view dependencies) -> std::vector
 
     for (char ch : dependencies) {
         if (escaped) {
+            // Clang on Windows uses literal backslashes as well as Make escapes.
+            if (!std::isspace(static_cast<unsigned char>(ch)) && ch != '\\' && ch != '#') {
+                token.push_back('\\');
+            }
             if (ch != '\r' && ch != '\n') {
                 token.push_back(ch);
             }
@@ -1089,13 +1105,48 @@ auto tokenize_depfile_dependencies(std::string_view dependencies) -> std::vector
     return tokens;
 }
 
-auto depfile_dependencies(const Context& context, const fs::path& depfile) -> std::vector<fs::path> {
+// MSVC /sourceDependencies emits a UTF-8 JSON report per translation unit.
+auto append_msvc_includes(const std::string& contents, std::vector<fs::path>& inputs) -> bool {
+    constexpr std::string_view field_name = R"("Includes")";
+    const auto field = contents.find(field_name);
+    if (field == std::string::npos) {
+        return false;
+    }
+    std::istringstream stream { contents.substr(field + field_name.size()) };
+    char ch;
+    if (!(stream >> ch) || ch != ':' || !(stream >> ch) || ch != '[') {
+        return false;
+    }
+    stream >> std::ws;
+    if (stream.peek() == ']') {
+        return true;
+    }
+    for (;;) {
+        std::string path;
+        if (stream.peek() != '"' || !(stream >> std::quoted(path)) || path.empty() || !(stream >> ch)) {
+            return false;
+        }
+        inputs.emplace_back(std::u8string(path.begin(), path.end()));
+        if (ch == ']') {
+            return true;
+        }
+        if (ch != ',') {
+            return false;
+        }
+        stream >> std::ws;
+    }
+}
+
+auto append_depfile_dependencies(const Context& context, const fs::path& depfile, std::vector<fs::path>& inputs) -> bool {
     std::ifstream file { depfile };
     if (!file) {
-        return {};
+        return false;
     }
 
     std::string contents { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    if (context.compiler == Compiler::MSVC) {
+        return append_msvc_includes(contents, inputs);
+    }
     std::string normalized;
     normalized.reserve(contents.size());
     for (std::size_t index = 0; index < contents.size(); ++index) {
@@ -1115,9 +1166,11 @@ auto depfile_dependencies(const Context& context, const fs::path& depfile) -> st
         normalized.push_back(ch);
     }
 
-    const auto separator = normalized.find(':');
+    // Skip a possible drive letter in the output path.
+    const bool drive = normalized.size() > 2 && normalized[1] == ':' && (normalized[2] == '/' || normalized[2] == '\\');
+    const auto separator = normalized.find(':', drive ? 2 : 0);
     if (separator == std::string::npos) {
-        return {};
+        return false;
     }
 
     const auto dependency_start = separator + 1;
@@ -1125,7 +1178,7 @@ auto depfile_dependencies(const Context& context, const fs::path& depfile) -> st
     const auto dependency_count
         = dependency_end == std::string::npos ? std::string_view::npos : dependency_end - dependency_start;
 
-    std::vector<fs::path> dependencies;
+    const auto initial_size = inputs.size();
     for (const auto& token : tokenize_depfile_dependencies(
              std::string_view { normalized }.substr(dependency_start, dependency_count))) {
         fs::path path { token };
@@ -1138,10 +1191,10 @@ auto depfile_dependencies(const Context& context, const fs::path& depfile) -> st
         if (path_is_within_or_equal(absolute_dependency, absolute_build_dir)) {
             continue;
         }
-        dependencies.push_back(dependency);
+        inputs.push_back(dependency);
     }
 
-    return dependencies;
+    return inputs.size() > initial_size;
 }
 
 auto compile_depfile_path(const fs::path& unit_object_path) -> fs::path {
@@ -1155,37 +1208,92 @@ auto append_non_msvc_depfile_args(std::vector<std::string>& args, const fs::path
     args.push_back(path_arg(depfile));
 }
 
-auto build_step_signature(
-    const std::string& command, std::span<const fs::path> outputs, std::span<const fs::path> inputs) -> std::string {
-    std::string signature = command;
-    signature += "\noutputs:";
-    for (const auto& output : outputs) {
-        signature += "\n";
-        signature += output.lexically_normal().generic_string();
+struct Fingerprint {
+    std::uint64_t value { 14695981039346656037ULL };
+
+    void add(std::string_view text) {
+        for (unsigned char byte : text) {
+            value = (value ^ byte) * 1099511628211ULL;
+        }
+        value *= 1099511628211ULL;
     }
-    signature += "\ninputs:";
-    for (const auto& input : inputs) {
-        signature += "\n";
-        signature += input.lexically_normal().generic_string();
+
+    auto key() const -> std::string { return std::format("{:016x}", value); }
+};
+
+auto fingerprint_file_metadata(Fingerprint& fingerprint, const fs::path& path) -> bool {
+    fingerprint.add(path.lexically_normal().generic_string());
+#if defined(_WIN32)
+    // Some MinGW versions truncate last_write_time to whole seconds.
+    WIN32_FILE_ATTRIBUTE_DATA info {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        return false;
     }
-    return signature;
+    fingerprint.add(std::to_string(info.ftLastWriteTime.dwHighDateTime));
+    fingerprint.add(std::to_string(info.ftLastWriteTime.dwLowDateTime));
+    fingerprint.add(std::to_string(info.nFileSizeHigh));
+    fingerprint.add(std::to_string(info.nFileSizeLow));
+#else
+    std::error_code ec;
+    const auto time = fs::last_write_time(path, ec);
+    if (ec) {
+        return false;
+    }
+    const auto size = fs::file_size(path, ec);
+    if (ec) {
+        return false;
+    }
+    fingerprint.add(std::to_string(time.time_since_epoch().count()));
+    fingerprint.add(std::to_string(size));
+#endif
+    return true;
 }
 
-auto step_is_up_to_date(Context& context, std::span<const fs::path> outputs, std::span<const fs::path> inputs,
-    const std::string& signature) -> bool {
-    if (outputs.empty()) {
+auto build_step_signature(
+    const std::string& command, std::span<const fs::path> outputs, std::span<const fs::path> inputs) -> std::string {
+    Fingerprint fingerprint;
+    fingerprint.add(command);
+    fingerprint.add(std::to_string(outputs.size()));
+    for (const auto& output : outputs) {
+        if (!fingerprint_file_metadata(fingerprint, output)) {
+            return {};
+        }
+    }
+    for (const auto& input : inputs) {
+        if (!fingerprint_file_metadata(fingerprint, input)) {
+            return {};
+        }
+    }
+    return fingerprint.key();
+}
+
+auto step_is_up_to_date(Context& context, std::span<const fs::path> outputs, const std::string& signature) -> bool {
+    if (outputs.empty() || signature.empty()) {
         return false;
     }
-
-    const auto key = state_key_for_path(outputs.front());
     std::scoped_lock lock { context.build_state_mutex };
-    auto it = context.build_state.signatures.find(key);
-    if (it == std::end(context.build_state.signatures) || it->second != signature) {
-        return false;
-    }
+    auto it = context.build_state.signatures.find(state_key_for_path(outputs.front()));
+    return it != context.build_state.signatures.end() && it->second == signature;
+}
 
-    fs::file_time_type output_time {};
-    return oldest_output_time(outputs, output_time) && inputs_are_not_newer_than(output_time, inputs);
+// Invalidate once before a worker can replace any outputs. Only a successful
+// target publishes new state, even if other workers finish after a failure.
+auto begin_build_update(Context& context) -> bool {
+    if (context.dry_run) {
+        return true;
+    }
+    std::scoped_lock lock { context.build_state_mutex };
+    if (!context.build_state.dirty) {
+        std::error_code ec;
+        fs::remove(context.build_state.path, ec);
+        if (ec) {
+            std::println("Error: cannot invalidate '{}': {}", context.build_state.path.string(), ec.message());
+            return false;
+        }
+        context.build_state.dirty = true;
+    }
+    return true;
 }
 
 auto record_build_step(Context& context, std::span<const fs::path> outputs, const std::string& signature) -> void {
@@ -1195,27 +1303,24 @@ auto record_build_step(Context& context, std::span<const fs::path> outputs, cons
 
     std::scoped_lock lock { context.build_state_mutex };
     context.build_state.signatures[state_key_for_path(outputs.front())] = signature;
-    context.build_state.dirty = true;
-}
-
-auto inputs_with_depfile_dependencies(
-    const Context& context, std::span<const fs::path> inputs, const fs::path& depfile) -> std::vector<fs::path> {
-    std::vector<fs::path> all_inputs { std::begin(inputs), std::end(inputs) };
-    if (!depfile.empty()) {
-        auto dependencies = depfile_dependencies(context, depfile);
-        all_inputs.insert(std::end(all_inputs), std::begin(dependencies), std::end(dependencies));
-    }
-    return all_inputs;
 }
 
 auto execute_incremental_command(Context& context, std::string_view command, std::span<const std::string> args,
     std::span<const fs::path> outputs, std::span<const fs::path> inputs, std::string_view label,
-    fs::path depfile = {}) -> bool {
+    const fs::path& depfile = {}, const fs::path& temporary = {}) -> bool {
     const auto invocation = make_process_invocation(context, command, args);
-    const auto current_inputs = inputs_with_depfile_dependencies(context, inputs, depfile);
-    const auto signature = build_step_signature(invocation.display_command, outputs, current_inputs);
+    auto signature = [&]() -> std::string {
+        if (depfile.empty()) {
+            return build_step_signature(invocation.display_command, outputs, inputs);
+        }
+        std::vector<fs::path> all_inputs(inputs.begin(), inputs.end());
+        if (!append_depfile_dependencies(context, depfile, all_inputs)) {
+            return {};
+        }
+        return build_step_signature(invocation.display_command, outputs, all_inputs);
+    };
 
-    if (!context.dry_run && step_is_up_to_date(context, outputs, current_inputs, signature)) {
+    if (!context.dry_run && step_is_up_to_date(context, outputs, signature())) {
         if (context.verbose) {
             std::scoped_lock lock { context.output_mutex };
             std::println("up to date: {}", label);
@@ -1223,14 +1328,32 @@ auto execute_incremental_command(Context& context, std::string_view command, std
         return true;
     }
 
-    if (!execute_process_invocation(context, invocation)) {
+    if (!begin_build_update(context)) {
         return false;
     }
 
+    // ar updates members in place. Always start a changed archive empty so
+    // removed sources disappear, and keep the last good archive on failure.
+    if (!temporary.empty() && !context.dry_run) {
+        std::error_code ec;
+        fs::remove(temporary, ec);
+        if (ec) {
+            std::println("Error: cannot prepare archive '{}': {}", temporary.string(), ec.message());
+            return false;
+        }
+    }
+    if (!execute_process_invocation(context, invocation)) {
+        if (!temporary.empty() && !context.dry_run) {
+            std::error_code ec;
+            fs::remove(temporary, ec);
+        }
+        return false;
+    }
     if (!context.dry_run) {
-        const auto recorded_inputs = inputs_with_depfile_dependencies(context, inputs, depfile);
-        const auto recorded_signature = build_step_signature(invocation.display_command, outputs, recorded_inputs);
-        record_build_step(context, outputs, recorded_signature);
+        if (!temporary.empty() && !install_temporary_file(temporary, outputs.front(), "archive")) {
+            return false;
+        }
+        record_build_step(context, outputs, signature());
     }
 
     return true;
@@ -1263,9 +1386,9 @@ auto help_command(Context& context, std::string_view command) -> void {
 
     if (command == InitTag) {
         std::println("Usage:");
-        std::println("\t{} {} <dir> [--project]", context.name, InitTag);
+        std::println("\t{} {} [dir] [--project]", context.name, InitTag);
         std::println("");
-        std::println("Create a simple folder target, or use --project to scaffold bspm.build and an app target.");
+        std::println("Create bspm.manifest in the given or current folder. --project also adds bspm.build and an app target.");
         return;
     }
 
@@ -1282,11 +1405,15 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("\t--debug\t\t\tBuild with debug flags");
         std::println("\t--release\t\tBuild with optimization flags and NDEBUG");
         std::println("\t--dry-run\t\tPrint compile/link commands without running them");
+        std::println("\t--locked\t\tRequire a matching bspm.lock before restoring dependencies");
+        std::println("\t--offline\t\tUse local registries and package sources only");
         std::println("\t--explain\t\tPrint discovered graph before building");
         std::println("\t--project\t\tTreat [dir] as a project root containing bspm.build");
         std::println("\t-j, --jobs <count>\tCompile independent source files in parallel");
-        std::println("\t--cxxflag <flag>\tAdd a compiler flag");
-        std::println("\t--ldflag <flag>\t\tAdd a linker flag");
+        std::println("\t--cxxflag, --compile-flag <flag>\tAdd a private compiler flag");
+        std::println("\t--ldflag, --link-flag <flag>\tAdd a private linker flag");
+        std::println("\t--public-compile-flag <flag>\tCompile this target and dependents with the flag");
+        std::println("\t--public-link-flag <flag>\tLink this target and dependents with the flag");
         std::println("\t--define <name[=value]>\tAdd a preprocessor definition");
         std::println("\t--include <dir>\t\tAdd an include directory");
         std::println("\t--public-include <dir>\tAdd and export an include directory");
@@ -1304,11 +1431,36 @@ auto help_command(Context& context, std::string_view command) -> void {
         return;
     }
 
+    if (command == PublishTag) {
+        std::println("Usage: {} publish [dir|-C dir] --registry <path> --source <https-url> --source-revision <commit>",
+            context.name);
+        std::println("       [--source-dir <mirrors>] [--baseline] [--dry-run]");
+        std::println("Publish bspm.manifest and build.bspm to a new local registry version at revision zero.");
+        std::println("Check the pinned commit in dir or <mirrors>/<package>. Preview with --dry-run.");
+        std::println("Only --baseline changes the default pin. No Git commit or push is performed.");
+        return;
+    }
+
+    if (command == LockTag) {
+        std::println("Usage: {} lock [dir] [--registry <local-path>] [--check|--migrate|--update]", context.name);
+        std::println("Create a format 2 lock or verify existing pins. Use -C <dir> in place of a positional directory.");
+        std::println("--check requires a lock. --migrate verifies legacy pins before conversion. --update refreshes format 2.");
+        return;
+    }
+
+    if (command == ResolveTag) {
+        std::println("Usage: {} resolve [dir] [--registry <local-path>] [--locked]", context.name);
+        std::println("--locked requires an existing, valid bspm.lock.");
+        std::println("Read bspm.manifest and list dependency-first selections without fetching or writing.");
+        std::println("Use -C <dir> instead of a positional directory. A local registry is required.");
+        return;
+    }
+
     if (command == InstallTag) {
-        std::println("Usage:");
-        std::println("\t{} {} [-C <project-dir>]", context.name, InstallTag);
-        std::println("");
-        std::println("Install dependencies exactly from bspm.lock, or resolve bspm.deps and create it.");
+        std::println("Usage: {} install [dir|-C <dir>] [--registry <path>] [--source-dir <path>] [--locked] [--offline]", context.name);
+        std::println("       [--prebuild] [-c <g++|clang++|msvc>] [--debug|--release] [-v]");
+        std::println("Restore packages from bspm.manifest. Use --prebuild to compile package targets.");
+        std::println("--locked requires bspm.lock. --offline forbids fetching. --source-dir supplies local Git checkouts by name.");
         return;
     }
 
@@ -1745,8 +1897,7 @@ auto target_is_library(const Context& context) -> bool {
     return context.target == Target::Lib || context.target == Target::Shared;
 }
 
-auto shared_import_library_name(std::string_view output_name, [[maybe_unused]] Compiler compiler) -> fs::path {
-    fs::path import_library { output_name };
+auto shared_import_library_name(fs::path import_library, [[maybe_unused]] Compiler compiler) -> fs::path {
 #if defined(_WIN32) || defined(_WIN64)
     if (compiler == Compiler::MSVC || compiler == Compiler::Clang) {
         import_library.replace_extension(".lib");
@@ -2070,14 +2221,17 @@ auto prepare_std_module_imports(Context& context) -> bool {
             args.push_back(std_module_ifc_path(module_name).string());
             args.push_back(std::string { "/Fo" } + std_module_object_path(module_name).string());
 
-            std::vector<fs::path> outputs { std_module_ifc_path(module_name), std_module_object_path(module_name) };
+            const auto depfile = compile_depfile_path(std_module_object_path(module_name));
+            args.push_back("/sourceDependencies");
+            args.push_back(path_arg(depfile));
+            std::vector<fs::path> outputs { std_module_ifc_path(module_name), std_module_object_path(module_name), depfile };
             std::vector<fs::path> inputs { source };
             if (module_name == StdCompatModuleName) {
                 inputs.push_back(std_module_ifc_path(StdModuleName));
             }
 
             if (!execute_incremental_command(context, context.cpp_c, args, outputs, inputs,
-                    std::string { "standard module " } + module_name)) {
+                    std::string { "standard module " } + module_name, depfile)) {
                 return false;
             }
         }
@@ -2146,7 +2300,7 @@ auto prepare_gcc_header_unit(
     for (const auto& artifact : artifacts) {
         const std::array outputs { artifact };
         const auto signature = build_step_signature(invocation.display_command, outputs, inputs);
-        if (step_is_up_to_date(context, outputs, inputs, signature)) {
+        if (step_is_up_to_date(context, outputs, signature)) {
             context.gcc_header_unit_outputs[std::string { header }] = artifact;
             if (context.verbose) {
                 std::println("up to date: header unit <{}>", header);
@@ -2155,6 +2309,9 @@ auto prepare_gcc_header_unit(
         }
     }
 
+    if (!begin_build_update(context)) {
+        return false;
+    }
     if (!context.dry_run) {
         for (const auto& artifact : artifacts) {
             std::error_code ec;
@@ -2302,26 +2459,26 @@ auto append_source_entries_from_root(
     return !ec;
 }
 
-auto collect_source_entries(const Context& context) -> std::vector<fs::directory_entry> {
-    std::vector<fs::directory_entry> entries;
-    std::error_code ec;
-
+auto collect_source_entries(const Context& context, std::vector<fs::directory_entry>& entries) -> bool {
+    const auto collect = [&](const fs::path& root) {
+        std::error_code ec;
+        if (append_source_entries_from_root(context, root, entries, ec)) {
+            return true;
+        }
+        if (ec) {
+            std::println("Error: couldn't inspect '{}': {}", root.string(), ec.message());
+        }
+        return false;
+    };
     if (context.source_filters.empty()) {
-        append_source_entries_from_root(context, context.source_dir, entries, ec);
-    } else {
-        for (const auto& filter : context.source_filters) {
-            if (!append_source_entries_from_root(context, source_filter_root(context, filter), entries, ec)) {
-                break;
-            }
+        return collect(context.source_dir);
+    }
+    for (const auto& filter : context.source_filters) {
+        if (!collect(source_filter_root(context, filter))) {
+            return false;
         }
     }
-
-    if (ec) {
-        std::println("Error: couldn't inspect '{}': {}", context.source_dir.string(), ec.message());
-        return {};
-    }
-
-    return entries;
+    return true;
 }
 
 auto module_unit_kind_name(ModuleUnitKind kind) -> std::string_view {
@@ -2383,7 +2540,14 @@ auto prepare_build_plan(Context& context, fs::path dir) -> bool {
 
     configure_target_paths(context, search_path);
 
-    auto entries = collect_source_entries(context);
+    std::vector<fs::directory_entry> entries;
+    if (!collect_source_entries(context, entries)) {
+        return false;
+    }
+    if (entries.empty() && !context.package_output.empty()) {
+        std::println("Error: no package sources found in '{}'", context.source_dir.string());
+        return false;
+    }
 
     // Sort module interfaces first, then keep the initial order deterministic.
     std::sort(std::begin(entries), std::end(entries), [&context](const auto& a, const auto& b) {
@@ -2451,31 +2615,81 @@ auto ensure_parent_directory(const fs::path& path) -> bool {
     return true;
 }
 
-auto prepare_dependency_artifacts(const Context& context) -> bool {
+auto prepare_gcc_header_cache(Context& context) -> bool {
+    // GCC may translate an ordinary #include to an import while a header is
+    // cached. Header units live below the named modules in the cache root.
+    Fingerprint headers;
+    for (const auto& name : context.import_sys_headers) {
+        headers.add(name);
+    }
+    const std::string key = "GCC header set";
+    if (context.build_state.signatures[key] == headers.key()) {
+        return true;
+    }
+    if (!begin_build_update(context)) {
+        return false;
+    }
+
+    const auto cache = context.build_dir / "gcm.cache";
+    std::error_code ec;
+    if (fs::exists(cache, ec)) {
+        for (fs::recursive_directory_iterator it { cache, ec }, end; !ec && it != end; it.increment(ec)) {
+            if (it.depth() > 0 && it->path().extension() == ".gcm" && it->is_regular_file(ec)) {
+                fs::remove(it->path(), ec);
+            }
+            if (ec) {
+                break;
+            }
+        }
+    }
+    if (ec) {
+        std::println("Error: couldn't refresh GCC header units: {}", ec.message());
+        return false;
+    }
+    context.build_state.signatures[key] = headers.key();
+    return true;
+}
+
+auto prepare_dependency_artifacts(Context& context) -> bool {
     if (context.dry_run) {
         return true;
     }
 
-    if (context.compiler == Compiler::GCC) {
-        const auto destination_cache = context.build_dir / "gcm.cache";
+    auto copy = [&](const fs::path& source, const fs::path& destination) {
+        const std::array inputs { source };
+        const std::array outputs { destination };
+        auto signature = [&] { return build_step_signature("copy", outputs, inputs); };
+        if (step_is_up_to_date(context, outputs, signature())) {
+            return true;
+        }
+        if (!ensure_parent_directory(destination) || !begin_build_update(context)) {
+            return false;
+        }
         std::error_code ec;
-        for (const auto& source_cache : context.dependency_gcc_cache_dirs) {
-            if (!fs::exists(source_cache, ec)) {
-                std::println("Error: dependency module cache '{}' does not exist", source_cache.string());
-                return false;
-            }
+        fs::copy_file(source, destination, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            std::println("Error: couldn't copy '{}' to '{}': {}", source.string(), destination.string(), ec.message());
+            return false;
+        }
+        record_build_step(context, outputs, signature());
+        return true;
+    };
 
-            fs::create_directories(destination_cache, ec);
-            if (ec) {
-                std::println("Error: couldn't create '{}': {}", destination_cache.string(), ec.message());
-                return false;
+    if (context.compiler == Compiler::GCC) {
+        for (const auto& unit : context.compile_units) {
+            for (const auto& name : unit.module_imports) {
+                if (!find_unit_by_module(context, name) && !context.dependency_module_artifacts.contains(name)
+                    && fs::is_regular_file(module_artifact_path(context, name))) {
+                    std::println("Error: '{}' imports '{}' but its provider is missing from the build", unit.file_name, name);
+                    return false;
+                }
             }
-
-            fs::copy(source_cache, destination_cache,
-                fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-            if (ec) {
-                std::println("Error: couldn't copy dependency module cache from '{}' to '{}': {}",
-                    source_cache.string(), destination_cache.string(), ec.message());
+        }
+        if (!prepare_gcc_header_cache(context)) {
+            return false;
+        }
+        for (const auto& [name, artifact] : context.dependency_module_artifacts) {
+            if (!copy(artifact, module_artifact_path(context, name))) {
                 return false;
             }
         }
@@ -2483,39 +2697,12 @@ auto prepare_dependency_artifacts(const Context& context) -> bool {
 
 #if defined(_WIN32) || defined(_WIN64)
     for (const auto& runtime_input : context.dependency_runtime_inputs) {
-        std::error_code ec;
-        if (!fs::exists(runtime_input, ec)) {
-            std::println("Error: dependency runtime file '{}' does not exist", runtime_input.string());
-            return false;
-        }
-
-        const auto destination = context.build_dir / runtime_input.filename();
-        fs::copy_file(runtime_input, destination, fs::copy_options::overwrite_existing, ec);
-        if (ec) {
-            std::println("Error: couldn't copy dependency runtime file from '{}' to '{}': {}", runtime_input.string(),
-                destination.string(), ec.message());
+        if (!copy(runtime_input, context.build_dir / runtime_input.filename())) {
             return false;
         }
     }
 #endif
-
     return true;
-}
-
-auto append_previous_module_artifact_inputs(
-    std::vector<fs::path>& inputs, const Context& context, std::size_t unit_index) -> void {
-    for (std::size_t i = 0; i < unit_index; ++i) {
-        const auto& dependency_unit = context.compile_units[i];
-        if (dependency_unit.is_importable_module_unit()) {
-            inputs.push_back(module_artifact_path(context, dependency_unit.module_name));
-        }
-    }
-}
-
-auto append_dependency_artifact_inputs(std::vector<fs::path>& inputs, const Context& context) -> void {
-    for (const auto& [_, artifact_path] : ordered_dependency_module_artifacts(context)) {
-        inputs.push_back(artifact_path);
-    }
 }
 
 auto append_header_unit_inputs(std::vector<fs::path>& inputs, const Context& context, const CompileUnit& unit) -> void {
@@ -2550,13 +2737,34 @@ auto append_std_module_inputs(std::vector<fs::path>& inputs, const Context& cont
     }
 }
 
-auto compile_unit_inputs(const Context& context, const CompileUnit& unit, std::size_t unit_index)
-    -> std::vector<fs::path> {
+auto compile_unit_inputs(const Context& context, const CompileUnit& unit) -> std::vector<fs::path> {
     std::vector<fs::path> inputs { unit.file_path };
     append_header_unit_inputs(inputs, context, unit);
     append_std_module_inputs(inputs, context, unit);
-    append_previous_module_artifact_inputs(inputs, context, unit_index);
-    append_dependency_artifact_inputs(inputs, context);
+
+    // Independent providers can be compiling concurrently in the same level.
+    std::unordered_set<std::string> modules;
+    std::function<void(const std::string&)> visit = [&](const std::string& name) {
+        if (!modules.insert(name).second) {
+            return;
+        }
+        if (const auto* provider = find_unit_by_module(context, name)) {
+            inputs.push_back(module_artifact_path(context, name));
+            for (const auto& dependency : provider->module_imports) {
+                visit(dependency);
+            }
+        } else if (auto it = context.dependency_module_artifacts.find(name);
+                   it != context.dependency_module_artifacts.end()) {
+            inputs.push_back(it->second);
+        }
+    };
+    if (unit.is_primary_implementation_unit()) {
+        visit(unit.module_name);
+    }
+    for (const auto& name : unit.module_imports) {
+        visit(name);
+    }
+    std::sort(inputs.begin() + 1, inputs.end());
     return inputs;
 }
 
@@ -2614,6 +2822,9 @@ auto append_non_msvc_source_compile_args(std::vector<std::string>& args, const C
 
 auto append_user_compile_args(std::vector<std::string>& args, const Context& context) -> void {
     args.insert(std::end(args), std::begin(context.user_cxx_flags), std::end(context.user_cxx_flags));
+    for (const auto& flag : context.public_flags.compile) {
+        args.push_back(quote_arg(flag));
+    }
 
     for (const auto& define : context.defines) {
         if (context.compiler == Compiler::MSVC) {
@@ -2635,6 +2846,9 @@ auto append_user_compile_args(std::vector<std::string>& args, const Context& con
 
 auto append_user_link_args(std::vector<std::string>& args, const Context& context) -> void {
     args.insert(std::end(args), std::begin(context.user_ld_flags), std::end(context.user_ld_flags));
+    for (const auto& flag : context.public_flags.link) {
+        args.push_back(quote_arg(flag));
+    }
 }
 
 auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index) -> SourceCompilePlan {
@@ -2670,8 +2884,12 @@ auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index
             context.cpp_flags,
         },
         .output = unit_object_path,
-        .depfile = context.compiler == Compiler::MSVC ? fs::path {} : compile_depfile_path(unit_object_path),
+        .depfile = compile_depfile_path(unit_object_path),
     };
+    if (context.compiler == Compiler::MSVC) {
+        plan.args.push_back("/sourceDependencies");
+        plan.args.push_back(path_arg(plan.depfile));
+    }
     append_user_compile_args(plan.args, context);
 
     if (unit.is_importable_module_unit()) {
@@ -2688,7 +2906,7 @@ auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index
 
             plan.args.push_back(std::string { "/ifcOutput" });
             plan.args.push_back(msvc_module_ifc_path(unit.module_name).string());
-            plan.args.push_back(std::string { "/Fo" } + unit_object_path.string());
+            plan.args.push_back(quote_arg("/Fo" + unit_object_path.string()));
             plan.args.push_back(path_arg(unit.file_path));
         } else {
             append_non_msvc_depfile_args(plan.args, plan.depfile);
@@ -2705,7 +2923,7 @@ auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index
         plan.args.push_back(std::string { "/c" });
         plan.args.push_back(std::string { "/TP" });
         append_msvc_import_args(plan.args, context, unit);
-        plan.args.push_back(std::string { "/Fo" } + unit_object_path.string());
+        plan.args.push_back(quote_arg("/Fo" + unit_object_path.string()));
         plan.args.push_back(path_arg(unit.file_path));
     } else if (context.compiler == Compiler::Clang) {
         plan.args.push_back("-Wno-experimental-header-units");
@@ -2810,136 +3028,6 @@ auto write_compile_commands(const fs::path& output_path, std::span<const Compile
     return true;
 }
 
-auto compile_object_only_unit(Context& context, std::size_t unit_index, const CompileUnit& unit,
-    const fs::path& unit_object_path, std::string_view extension) -> bool {
-    std::vector<std::string> args {
-        context.cpp_standard,
-        context.cpp_flags,
-    };
-    append_user_compile_args(args, context);
-
-    if (context.compiler == Compiler::MSVC) {
-        args.push_back(std::string { "/c" });
-        args.push_back(std::string { "/TP" });
-
-        append_msvc_import_args(args, context, unit);
-
-        args.push_back(std::string { "/Fo" } + unit_object_path.string());
-        args.push_back(path_arg(unit.file_path));
-    } else if (context.compiler == Compiler::Clang) {
-        args.push_back("-Wno-experimental-header-units");
-        append_clang_unit_import_args(args, context, unit, unit_index);
-    }
-
-    fs::path depfile;
-    if (context.compiler != Compiler::MSVC) {
-        depfile = compile_depfile_path(unit_object_path);
-        append_non_msvc_depfile_args(args, depfile);
-        append_non_msvc_source_compile_args(args, unit, unit_object_path, extension);
-    }
-
-    auto inputs = compile_unit_inputs(context, unit, unit_index);
-    std::vector<fs::path> outputs { unit_object_path };
-    if (!depfile.empty()) {
-        outputs.push_back(depfile);
-    }
-    return execute_incremental_command(context, context.cpp_c, args, outputs, inputs, unit.file_name, depfile);
-}
-
-auto compile_clang_importable_unit(
-    Context& context, std::size_t unit_index, const CompileUnit& unit, const fs::path& unit_object_path) -> bool {
-    std::vector<std::string> module_args {
-        context.cpp_standard,
-        context.cpp_flags,
-        std::string { "-xc++" },
-        std::string { "-xc++-module" },
-        std::string { "--precompile" },
-        std::string { "-Wno-experimental-header-units" },
-    };
-    append_user_compile_args(module_args, context);
-
-    append_clang_unit_import_args(module_args, context, unit, unit_index);
-    const auto module_depfile = compile_depfile_path(clang_module_pcm_path(unit.module_name));
-    append_non_msvc_depfile_args(module_args, module_depfile);
-
-    module_args.push_back(path_arg(unit.file_path));
-    module_args.push_back(std::string { "-o" });
-    module_args.push_back(clang_module_pcm_path(unit.module_name).generic_string());
-
-    auto inputs = compile_unit_inputs(context, unit, unit_index);
-    std::vector<fs::path> outputs { clang_module_pcm_path(unit.module_name), module_depfile };
-    if (!execute_incremental_command(
-            context, context.cpp_c, module_args, outputs, inputs, unit.file_name + " module", module_depfile)) {
-        return false;
-    }
-
-    std::vector<std::string> object_args {
-        context.cpp_standard,
-        context.cpp_flags,
-    };
-    append_user_compile_args(object_args, context);
-
-    append_dependency_clang_module_references(object_args, context);
-    append_previous_clang_module_references(object_args, context, unit_index);
-
-    object_args.push_back(std::string { "-c" });
-    object_args.push_back(clang_module_pcm_path(unit.module_name).generic_string());
-    object_args.push_back(std::string { "-o" });
-    object_args.push_back(path_arg(unit_object_path));
-
-    std::vector<fs::path> object_inputs = compile_unit_inputs(context, unit, unit_index);
-    object_inputs.push_back(clang_module_pcm_path(unit.module_name));
-    std::vector<fs::path> object_outputs { unit_object_path };
-    return execute_incremental_command(
-        context, context.cpp_c, object_args, object_outputs, object_inputs, unit.file_name + " object");
-}
-
-auto compile_importable_unit(Context& context, std::size_t unit_index, const CompileUnit& unit,
-    const fs::path& unit_object_path) -> bool {
-    if (context.compiler == Compiler::Clang) {
-        return compile_clang_importable_unit(context, unit_index, unit, unit_object_path);
-    }
-
-    std::vector<std::string> args {
-        context.cpp_standard,
-        context.cpp_flags,
-    };
-    append_user_compile_args(args, context);
-
-    if (context.compiler == Compiler::MSVC) {
-        args.push_back(std::string { "/c" });
-        args.push_back(std::string { "/TP" });
-        if (unit.module_kind == ModuleUnitKind::InternalPartition) {
-            args.push_back(std::string { "/internalPartition" });
-        } else {
-            args.push_back(std::string { "/interface" });
-        }
-
-        append_msvc_import_args(args, context, unit);
-
-        args.push_back(std::string { "/ifcOutput" });
-        args.push_back(msvc_module_ifc_path(unit.module_name).string());
-        args.push_back(std::string { "/Fo" } + unit_object_path.string());
-        args.push_back(path_arg(unit.file_path));
-    } else {
-        append_non_msvc_depfile_args(args, compile_depfile_path(unit_object_path));
-        args.push_back(std::string { "-xc++" });
-        args.push_back(std::string { "-c" });
-        args.push_back(path_arg(unit.file_path));
-        args.push_back(std::string { "-o" });
-        args.push_back(path_arg(unit_object_path));
-    }
-
-    auto inputs = compile_unit_inputs(context, unit, unit_index);
-    auto outputs = compile_unit_outputs(context, unit, unit_object_path);
-    fs::path depfile;
-    if (context.compiler != Compiler::MSVC) {
-        depfile = compile_depfile_path(unit_object_path);
-        outputs.push_back(depfile);
-    }
-    return execute_incremental_command(context, context.cpp_c, args, outputs, inputs, unit.file_name, depfile);
-}
-
 auto compile_unit(Context& context, std::size_t unit_index) -> bool {
     const auto& unit = context.compile_units[unit_index];
     const auto extension = unit.file_path.extension().string();
@@ -2953,11 +3041,37 @@ auto compile_unit(Context& context, std::size_t unit_index) -> bool {
         return false;
     }
 
-    if (unit.is_importable_module_unit()) {
-        return compile_importable_unit(context, unit_index, unit, unit_object_path);
+    const auto plan = source_compile_plan_for_unit(context, unit_index);
+    auto inputs = compile_unit_inputs(context, unit);
+    const bool precompile = context.compiler == Compiler::Clang && unit.is_importable_module_unit();
+    auto outputs = precompile ? std::vector<fs::path> { plan.output } : compile_unit_outputs(context, unit, plan.output);
+    outputs.push_back(plan.depfile);
+    if (!execute_incremental_command(context, context.cpp_c, plan.args, outputs, inputs,
+            precompile ? unit.file_name + " module" : unit.file_name, plan.depfile)) {
+        return false;
+    }
+    if (!precompile) {
+        return true;
     }
 
-    return compile_object_only_unit(context, unit_index, unit, unit_object_path, extension);
+    std::vector<std::string> object_args {
+        context.cpp_standard,
+        context.cpp_flags,
+    };
+    append_user_compile_args(object_args, context);
+
+    append_dependency_clang_module_references(object_args, context);
+    append_previous_clang_module_references(object_args, context, unit_index);
+
+    object_args.push_back(std::string { "-c" });
+    object_args.push_back(plan.output.generic_string());
+    object_args.push_back(std::string { "-o" });
+    object_args.push_back(path_arg(unit_object_path));
+
+    inputs.push_back(plan.output);
+    std::vector<fs::path> object_outputs { unit_object_path };
+    return execute_incremental_command(
+        context, context.cpp_c, object_args, object_outputs, inputs, unit.file_name + " object");
 }
 
 auto compile_unit_indices(Context& context, std::span<const std::size_t> unit_indices) -> bool {
@@ -3064,7 +3178,7 @@ auto compile_units(Context& context) -> bool {
     return compile_unit_indices(context, object_units);
 }
 
-auto build_command(Context& context, fs::path dir) -> bool {
+auto build_command(Context& context, fs::path dir, bool rebuild = false) -> bool {
     if (!prepare_build_plan(context, dir)) {
         return false;
     }
@@ -3082,6 +3196,9 @@ auto build_command(Context& context, fs::path dir) -> bool {
 
     if (!load_build_state(context)) {
         return false;
+    }
+    if (rebuild) {
+        context.build_state.signatures.clear();
     }
 
     if (!prepare_dependency_artifacts(context)) {
@@ -3162,11 +3279,14 @@ auto build_command(Context& context, fs::path dir) -> bool {
                 args.push_back(std::string { "/ifcOutput" });
                 args.push_back(ifc_path.string());
                 args.push_back(std::string { "/Fo" } + obj_path.string());
-                std::array outputs { ifc_path, obj_path };
+                const auto depfile = compile_depfile_path(obj_path);
+                args.push_back("/sourceDependencies");
+                args.push_back(path_arg(depfile));
+                std::array outputs { ifc_path, obj_path, depfile };
                 std::array<fs::path, 0> inputs {};
 
                 if (!execute_incremental_command(
-                        context, context.cpp_c, args, outputs, inputs, std::string { "header unit <" } + header + ">")) {
+                        context, context.cpp_c, args, outputs, inputs, std::string { "header unit <" } + header + ">", depfile)) {
                     return false;
                 }
             }
@@ -3213,6 +3333,7 @@ auto build_command(Context& context, fs::path dir) -> bool {
 
     std::vector<std::string> link_args;
     std::string link_command = context.cpp_c;
+    fs::path temporary_archive;
 
     if (context.target == Target::Lib) {
         if (context.compiler == Compiler::MSVC) {
@@ -3223,7 +3344,8 @@ auto build_command(Context& context, fs::path dir) -> bool {
         } else {
             link_command = "ar";
             link_args.push_back("rcs");
-            link_args.push_back(context.output_name);
+            temporary_archive = context.output_name + ".bspm-tmp";
+            link_args.push_back(path_arg(temporary_archive));
             link_args.insert(std::end(link_args), std::cbegin(link_entries), std::cend(link_entries));
         }
     } else {
@@ -3256,7 +3378,8 @@ auto build_command(Context& context, fs::path dir) -> bool {
     }
 
     auto outputs = link_outputs(context);
-    if (!execute_incremental_command(context, link_command, link_args, outputs, link_input_paths, context.output_name)) {
+    if (!execute_incremental_command(context, link_command, link_args, outputs, link_input_paths,
+            context.output_name, {}, temporary_archive)) {
         return false;
     }
 
@@ -3446,24 +3569,40 @@ auto clean_command(Context& context, fs::path dir) -> bool {
 
 auto project_name_for(const fs::path& dir) -> std::string {
     auto normalized_dir = fs::absolute(dir).lexically_normal();
-    auto project_name = normalized_dir.filename().string();
+    if (normalized_dir.filename().empty()) {
+        normalized_dir = normalized_dir.parent_path();
+    }
+    const auto project_name = normalized_dir.filename().string();
     return project_name.empty() ? "app" : project_name;
 }
 
-auto init_command(Context& context, fs::path dir) -> void {
+auto default_package_name(const fs::path& dir) -> std::string {
+    auto name = project_name_for(dir);
+    for (auto& ch : name) {
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_' && ch != '.') {
+            ch = '-';
+        }
+    }
+    return name;
+}
+
+auto default_manifest(const fs::path& dir) -> std::string {
+    return std::format("format 1\npackage {}\nversion 0.1.0\n", default_package_name(dir));
+}
+
+auto init_command(Context& context, fs::path dir) -> bool {
     if (!fs::exists(dir)) {
         fs::create_directories(dir);
     }
 
-    // Create the authored package dependency manifest. The generated lockfile is
-    // intentionally deferred until dependency resolution succeeds.
-    {
-        fs::path fullpath = dir / DependenciesFileName;
-        if (!fs::exists(fullpath)) {
-            std::ofstream f { fullpath };
-            if (f.good()) {
-                f.close();
-            }
+    const auto manifest = dir / ManifestFileName;
+    if (!fs::exists(manifest)) {
+        std::ofstream file { manifest };
+        file << default_manifest(dir);
+        file.close();
+        if (!file) {
+            std::println("Error: couldn't create '{}'", manifest.string());
+            return false;
         }
     }
 
@@ -3479,7 +3618,7 @@ auto init_command(Context& context, fs::path dir) -> void {
     }
 
     if (context.project_init) {
-        const auto project_name = project_name_for(dir);
+        const auto project_name = default_package_name(dir);
 
         fs::path config_path = dir / "bspm.build";
         if (!fs::exists(config_path)) {
@@ -3508,7 +3647,7 @@ auto init_command(Context& context, fs::path dir) -> void {
             std::println("Error: couldn't create '{}'", fullpath.string());
         }
 
-        return;
+        return fs::exists(fullpath);
     }
 
     if (context.target == Target::Bin) {
@@ -3527,6 +3666,7 @@ auto init_command(Context& context, fs::path dir) -> void {
             std::println("Error: couldn't create '{}'", fullpath.string());
         }
     }
+    return true;
 }
 
 struct InitConfiguration {
@@ -3588,7 +3728,9 @@ auto init_msvc_compiler(Context& context) -> void {
     context.cpp_flags = "/EHsc /nologo";
     context.ld_flags.clear();
     context.object_extension = ".obj";
-    context.msvc_dev_cmd = find_vs_dev_cmd();
+    if (!std::getenv("VSCMD_VER") || find_executable_on_path("cl.exe").empty()) {
+        context.msvc_dev_cmd = find_vs_dev_cmd();
+    }
     context.process_sys_imports = true;
 }
 
@@ -3611,14 +3753,14 @@ auto build_mode_name(const Context& context) -> std::string_view {
 
 auto configure_target_paths(Context& context, const fs::path& source_dir) -> void {
     context.source_dir = fs::absolute(source_dir);
-    context.build_dir = context.source_dir / "build"
+    context.build_dir = !context.package_output.empty() ? context.package_output : context.source_dir / "build"
         / (std::string { compiler_build_name(context) } + "-" + std::string { build_mode_name(context) });
 }
 
 auto append_build_mode_flags(Context& context) -> void {
     if (context.compiler == Compiler::MSVC) {
         if (context.debug) {
-            context.cpp_flags += " /Zi";
+            context.cpp_flags += " /Zi /FS";
         } else {
             context.cpp_flags += " /O2 /DNDEBUG";
         }
@@ -3750,6 +3892,9 @@ auto config_continuation_position(std::string_view line) -> std::size_t {
 
 auto tokenize_config_line(std::string_view line, std::size_t line_number, bool& ok) -> std::vector<std::string> {
     std::vector<std::string> tokens;
+    if (line_number == 1 && line.starts_with("\xEF\xBB\xBF")) {
+        line.remove_prefix(3);
+    }
     std::string token;
     bool in_quotes = false;
     bool escaped = false;
@@ -3808,6 +3953,9 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
             continue;
         }
 
+        if ((opt == LockedOptTag || opt == OfflineOptTag) && source == "command line") {
+            continue;
+        }
         if (!check_option(BuildOpts, opt)) {
             std::println("Error: Invalid option '{}' in {}", opt, source);
             return false;
@@ -3865,7 +4013,9 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
                 return false;
             }
             context.jobs = jobs;
-        } else if (opt == CxxFlagOptTag || opt == LdFlagOptTag || opt == DefineOptTag || opt == IncludeOptTag
+        } else if (opt == CxxFlagOptTag || opt == LdFlagOptTag || opt == CompileFlagOptTag
+            || opt == LinkFlagOptTag || opt == PublicCompileFlagOptTag || opt == PublicLinkFlagOptTag
+            || opt == DefineOptTag || opt == IncludeOptTag
             || opt == PublicIncludeOptTag || opt == SourceOptTag || opt == ExcludeOptTag) {
             if (idx + 1 >= opts.size()) {
                 std::println("Error: Invalid option '{}' in {}, option didn't have parameter", opt, source);
@@ -3873,9 +4023,13 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
             }
 
             const auto value = opts[++idx];
-            if (opt == CxxFlagOptTag) {
+            if (opt == CxxFlagOptTag || opt == CompileFlagOptTag) {
                 context.user_cxx_flags.emplace_back(value);
-            } else if (opt == LdFlagOptTag) {
+            } else if (opt == PublicCompileFlagOptTag) {
+                context.public_flags.compile.emplace_back(value);
+            } else if (opt == PublicLinkFlagOptTag) {
+                context.public_flags.link.emplace_back(value);
+            } else if (opt == LdFlagOptTag || opt == LinkFlagOptTag) {
                 context.user_ld_flags.emplace_back(value);
             } else if (opt == DefineOptTag) {
                 context.defines.emplace_back(value);
@@ -4052,160 +4206,28 @@ auto init_context(Context& context, std::string_view command, const InitConfigur
     context.output_name = "a.out";
 #endif
 
-    const bool build_like_command = command == BuildTag || command == GraphTag || command == CompileCommandsTag;
-
-    if (conf.argv && conf.index < conf.argc) {
-        int32_t idx = conf.index;
-
-        while (idx < conf.argc) {
-            std::string_view opt { conf.argv[idx] };
-
-            if (opt == VerboseOptTag) {
-                context.verbose = true;
-                idx++;
-                continue;
-            }
-
-            if (!build_like_command) {
-                if (command != InitTag || !check_option(InitOpts, opt)) {
-                    std::println("Error: Invalid option '{}' for {} command", opt, command);
-                    return false;
-                }
-
-                if (opt == ProjectOptTag) {
-                    context.project_init = true;
-                }
-
-                idx++;
-                continue;
-            }
-
-            if (build_like_command) {
-                if (!check_option(BuildOpts, opt)) {
-                    std::println("Error: Invalid option '{}' for {} command", opt, command);
-                    return false;
-                }
-
-                if (opt == BinaryOptTag) {
-                    context.target = Target::Bin;
-                } else if (opt == LibraryOptTag) {
-                    context.target = Target::Lib;
-                } else if (opt == SharedOptTag) {
-                    context.target = Target::Shared;
-                } else if (opt == DebugOptTag) {
-                    context.debug = true;
-                } else if (opt == ReleaseOptTag) {
-                    context.debug = false;
-                } else if (opt == DryRunOptTag) {
-                    context.dry_run = true;
-                } else if (opt == ExplainOptTag) {
-                    context.explain = true;
-                }
-
-                if (opt == CompilerOptTag) {
-                    if (idx + 1 < conf.argc) {
-                        idx++;
-                        std::string_view compiler { conf.argv[idx] };
-
-                        if (is_option_argument(compiler)) {
-                            std::println("Error: Invalid option '{}' for {} command, option didn't have {}", opt,
-                                command, "parameter");
-                            return false;
-                        }
-
-                        if (compiler == GPPCompilerTag || compiler == GCCCompilerTag) {
-                            init_gcc_compiler(context);
-                        } else if (compiler == ClangPPCompilerTag || compiler == ClangCompilerTag) {
-                            init_clang_compiler(context);
-                        } else if (compiler == MSVCCompilerTag || compiler == CLCompilerTag
-                            || compiler == CLExeCompilerTag) {
-                            init_msvc_compiler(context);
-                        } else {
-                            std::println("Error: Unknown compiler parameter {} for {} command", compiler, command);
-                            return false;
-                        }
-
-                    } else {
-                        std::println("Error: Invalid option '{}' for {} command, option didn't have {}", opt, command,
-                            "parameter");
-                        return false;
-                    }
-                } else if (opt == OutputOptTag || opt == LongOutputOptTag) {
-                    if (idx + 1 < conf.argc) {
-                        idx++;
-                        std::string_view output_name { conf.argv[idx] };
-
-                        if (is_option_argument(output_name)) {
-                            std::println("Error: Invalid option '{}' for {} command, option didn't have {}", opt,
-                                command, "parameter");
-                            return false;
-                        }
-
-                        context.output_name = output_name;
-                        context.output_name_configured = true;
-                    } else {
-                        std::println("Error: Invalid option '{}' for {} command, option didn't have {}", opt, command,
-                            "parameter");
-                        return false;
-                    }
-                } else if (opt == JobsOptTag || opt == LongJobsOptTag) {
-                    if (idx + 1 < conf.argc) {
-                        idx++;
-                        std::string_view jobs_value { conf.argv[idx] };
-
-                        if (is_option_argument(jobs_value)) {
-                            std::println("Error: Invalid option '{}' for {} command, option didn't have {}", opt,
-                                command, "parameter");
-                            return false;
-                        }
-
-                        std::size_t jobs = 1;
-                        if (!parse_jobs_count(jobs_value, jobs)) {
-                            std::println("Error: Invalid jobs count '{}' for {} command", jobs_value, command);
-                            return false;
-                        }
-                        context.jobs = jobs;
-                    } else {
-                        std::println("Error: Invalid option '{}' for {} command, option didn't have {}", opt, command,
-                            "parameter");
-                        return false;
-                    }
-                } else if (opt == CxxFlagOptTag || opt == LdFlagOptTag || opt == DefineOptTag || opt == IncludeOptTag
-                    || opt == PublicIncludeOptTag || opt == SourceOptTag || opt == ExcludeOptTag) {
-                    if (idx + 1 < conf.argc) {
-                        idx++;
-                        std::string_view value { conf.argv[idx] };
-
-                        if (opt == CxxFlagOptTag) {
-                            context.user_cxx_flags.emplace_back(value);
-                        } else if (opt == LdFlagOptTag) {
-                            context.user_ld_flags.emplace_back(value);
-                        } else if (opt == DefineOptTag) {
-                            context.defines.emplace_back(value);
-                        } else if (opt == IncludeOptTag) {
-                            context.include_dirs.emplace_back(value);
-                        } else if (opt == PublicIncludeOptTag) {
-                            context.include_dirs.emplace_back(value);
-                            context.public_include_dirs.emplace_back(value);
-                        } else if (opt == SourceOptTag) {
-                            context.source_filters.emplace_back(value);
-                        } else {
-                            context.exclude_filters.emplace_back(value);
-                        }
-                    } else {
-                        std::println("Error: Invalid option '{}' for {} command, option didn't have {}", opt, command,
-                            "parameter");
-                        return false;
-                    }
-                }
-            }
-
-            idx++;
+    if (command == BuildTag || command == GraphTag || command == CompileCommandsTag) {
+        std::vector<std::string_view> options;
+        for (auto index = conf.index; conf.argv && index < conf.argc; ++index) {
+            options.emplace_back(conf.argv[index]);
         }
+        if (!apply_build_options(context, options, "command line")) {
+            return false;
+        }
+        finalize_build_context(context);
+        return true;
     }
 
-    if (build_like_command) {
-        finalize_build_context(context);
+    for (auto index = conf.index; conf.argv && index < conf.argc; ++index) {
+        const std::string_view opt { conf.argv[index] };
+        if (opt == VerboseOptTag) {
+            context.verbose = true;
+        } else if (command == InitTag && check_option(InitOpts, opt)) {
+            context.project_init = opt == ProjectOptTag;
+        } else {
+            std::println("Error: Invalid option '{}' for {} command", opt, command);
+            return false;
+        }
     }
 
     return true;
@@ -4276,9 +4298,10 @@ auto valid_package_name(std::string_view name) -> bool {
 }
 
 struct SemanticVersion {
-    std::size_t major { 0 };
-    std::size_t minor { 0 };
-    std::size_t patch { 0 };
+    // Compare decimal strings so very large version components cannot overflow.
+    std::string major;
+    std::string minor;
+    std::string patch;
     std::vector<std::string> prerelease;
     std::string text;
 };
@@ -4322,8 +4345,13 @@ auto parse_semantic_identifiers(
     return true;
 }
 
-auto parse_semantic_core_number(std::string_view value, std::size_t& number) -> bool {
-    return !value.empty() && (value.size() == 1 || value.front() != '0') && parse_nonnegative_number(value, number);
+auto parse_semantic_core_number(std::string_view value, std::string& number) -> bool {
+    if (value.empty() || (value.size() > 1 && value.front() == '0')
+        || value.find_first_not_of("0123456789") != std::string_view::npos) {
+        return false;
+    }
+    number = value;
+    return true;
 }
 
 auto parse_semantic_version(std::string_view value, SemanticVersion& version) -> bool {
@@ -4384,13 +4412,10 @@ auto compare_numeric_identifiers(std::string_view left, std::string_view right) 
 }
 
 auto compare_semantic_versions(const SemanticVersion& left, const SemanticVersion& right) -> int {
-    for (const auto& [lhs, rhs] : std::array {
-             std::pair { left.major, right.major },
-             std::pair { left.minor, right.minor },
-             std::pair { left.patch, right.patch },
-         }) {
-        if (lhs != rhs) {
-            return lhs < rhs ? -1 : 1;
+    for (const auto component : { &SemanticVersion::major, &SemanticVersion::minor, &SemanticVersion::patch }) {
+        const auto comparison = compare_numeric_identifiers(left.*component, right.*component);
+        if (comparison != 0) {
+            return comparison;
         }
     }
     if (left.prerelease.empty() || right.prerelease.empty()) {
@@ -4423,7 +4448,7 @@ auto compare_semantic_versions(const SemanticVersion& left, const SemanticVersio
     return left.prerelease.size() < right.prerelease.size() ? -1 : 1;
 }
 
-enum class VersionComparison { Equal, Less, LessEqual, Greater, GreaterEqual };
+enum class VersionComparison { Equal, Less, LessEqual, Greater, GreaterEqual, Caret, Tilde };
 
 struct VersionComparator {
     VersionComparison comparison { VersionComparison::Equal };
@@ -4438,37 +4463,34 @@ struct VersionConstraint {
     std::vector<VersionComparator> comparators;
 };
 
-auto append_upper_bound(VersionConstraint& constraint, std::size_t major, std::size_t minor, std::size_t patch)
-    -> void {
-    VersionComparator upper;
-    upper.comparison = VersionComparison::Less;
-    upper.version.major = major;
-    upper.version.minor = minor;
-    upper.version.patch = patch;
-    constraint.comparators.push_back(std::move(upper));
-}
-
 auto parse_version_constraint(std::string_view text, VersionConstraint& constraint) -> bool {
     constraint = {};
     constraint.text = text;
-    std::size_t cursor = 0;
-    while (cursor < text.size()) {
-        while (cursor < text.size() && std::isspace(static_cast<unsigned char>(text[cursor]))) {
-            ++cursor;
-        }
-        if (cursor == text.size()) {
+    if (text == "*") {
+        // The normal prerelease filter still applies.
+        return true;
+    }
+    constexpr std::string_view whitespace = " \t\r\n";
+    while (true) {
+        const auto start = text.find_first_not_of(whitespace);
+        if (start == std::string_view::npos) {
             break;
         }
-        auto end = cursor;
-        while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end]))) {
-            ++end;
+        text.remove_prefix(start);
+        const auto end = text.find_first_of(" \t\r\n,");
+        auto token = text.substr(0, end);
+        text.remove_prefix(token.size());
+        while (!text.empty() && whitespace.find(text.front()) != std::string_view::npos) {
+            text.remove_prefix(1);
         }
-        auto token = text.substr(cursor, end - cursor);
-        cursor = end;
+        if (text.starts_with(',')) {
+            text.remove_prefix(1);
+            if (text.find_first_not_of(whitespace) == std::string_view::npos) {
+                return false;
+            }
+        }
 
         VersionComparator comparator;
-        bool caret = false;
-        bool tilde = false;
         if (token.starts_with(">=")) {
             comparator.comparison = VersionComparison::GreaterEqual;
             token.remove_prefix(2);
@@ -4484,12 +4506,10 @@ auto parse_version_constraint(std::string_view text, VersionConstraint& constrai
         } else if (token.starts_with('=')) {
             token.remove_prefix(1);
         } else if (token.starts_with('^')) {
-            comparator.comparison = VersionComparison::GreaterEqual;
-            caret = true;
+            comparator.comparison = VersionComparison::Caret;
             token.remove_prefix(1);
         } else if (token.starts_with('~')) {
-            comparator.comparison = VersionComparison::GreaterEqual;
-            tilde = true;
+            comparator.comparison = VersionComparison::Tilde;
             token.remove_prefix(1);
         }
 
@@ -4497,26 +4517,14 @@ auto parse_version_constraint(std::string_view text, VersionConstraint& constrai
         bool has_revision = false;
         if (!split_package_version(token, version_text, comparator.package_revision, has_revision)
             || !parse_semantic_version(version_text, comparator.version)
-            || (has_revision && comparator.comparison != VersionComparison::Equal) || (has_revision && (caret || tilde))) {
+            || (has_revision && comparator.comparison != VersionComparison::Equal)) {
             return false;
         }
         comparator.has_package_revision = has_revision;
         if (comparator.comparison == VersionComparison::Equal) {
             comparator.exact_version = version_text;
         }
-        constraint.comparators.push_back(comparator);
-
-        if (caret) {
-            if (comparator.version.major != 0) {
-                append_upper_bound(constraint, comparator.version.major + 1, 0, 0);
-            } else if (comparator.version.minor != 0) {
-                append_upper_bound(constraint, 0, comparator.version.minor + 1, 0);
-            } else {
-                append_upper_bound(constraint, 0, 0, comparator.version.patch + 1);
-            }
-        } else if (tilde) {
-            append_upper_bound(constraint, comparator.version.major, comparator.version.minor + 1, 0);
-        }
+        constraint.comparators.push_back(std::move(comparator));
     }
     return !constraint.comparators.empty();
 }
@@ -4550,6 +4558,15 @@ auto version_constraint_matches(
         case VersionComparison::GreaterEqual:
             matches = comparison >= 0;
             break;
+        case VersionComparison::Caret:
+        case VersionComparison::Tilde: {
+            const auto& lower = comparator.version;
+            const bool caret = comparator.comparison == VersionComparison::Caret;
+            matches = comparison >= 0 && version.major == lower.major
+                && ((caret && lower.major != "0") || version.minor == lower.minor)
+                && (!caret || lower.major != "0" || lower.minor != "0" || version.patch == lower.patch);
+            break;
+        }
         }
         return matches && (!comparator.has_package_revision || comparator.package_revision == package_revision);
     });
@@ -4577,7 +4594,7 @@ auto valid_git_revision(std::string_view revision) -> bool {
     });
 }
 
-auto read_continued_config_line(std::ifstream& file, std::string& line, std::size_t& line_number,
+auto read_continued_config_line(std::istream& file, std::string& line, std::size_t& line_number,
     std::size_t& logical_line_number, std::string_view source, bool& ok) -> bool {
     ok = true;
     if (!std::getline(file, line)) {
@@ -4602,12 +4619,28 @@ auto read_continued_config_line(std::ifstream& file, std::string& line, std::siz
     return true;
 }
 
-auto parse_dependencies_config(const fs::path& path, DependenciesConfig& config) -> bool {
-    std::error_code ec;
-    if (!fs::is_regular_file(path, ec) || fs::file_size(path, ec) == 0) {
-        return true;
+auto append_requirement(std::vector<PackageRequirement>& requirements, const std::vector<std::string>& tokens,
+    const fs::path& path, std::size_t line) -> bool {
+    if (tokens.size() < 2 || !valid_package_name(tokens[1])) {
+        std::println("Error: {}:{}: expected '{} <package> [constraint]'", path.string(), line, tokens[0]);
+        return false;
     }
+    if (std::any_of(requirements.begin(), requirements.end(), [&](const auto& r) { return r.name == tokens[1]; })) {
+        std::println("Error: {}:{}: package '{}' is required more than once", path.string(), line, tokens[1]);
+        return false;
+    }
+    auto text = join_version_constraint_tokens(tokens, 2);
+    VersionConstraint constraint;
+    if (!text.empty() && !parse_version_constraint(text, constraint)) {
+        std::println("Error: {}:{}: invalid package constraint '{}' for '{}'", path.string(), line, text, tokens[1]);
+        return false;
+    }
+    requirements.push_back({ tokens[1], std::move(text), tokens[0] == "dependency" });
+    return true;
+}
 
+auto parse_project_manifest(const fs::path& path, DependenciesConfig& config) -> bool {
+    bool format = false;
     std::ifstream file { path };
     if (!file) {
         std::println("Error: failed to open '{}'", path.string());
@@ -4632,51 +4665,60 @@ auto parse_dependencies_config(const fs::path& path, DependenciesConfig& config)
             continue;
         }
 
-        if (tokens[0] == "registry") {
-            if (tokens.size() != 2 || !config.registry.empty()) {
-                std::println("Error: {} line {} expects one 'registry <url-or-path>' directive", path.filename().string(),
-                    logical_line_number);
+        if (!format) {
+            if (tokens.size() != 2 || tokens[0] != "format" || tokens[1] != "1") {
+                std::println("Error: {}:{}: expected 'format 1' first", path.string(), logical_line_number);
                 return false;
             }
+            format = true;
+        } else if (tokens[0] == "package" && tokens.size() == 2 && config.name.empty()
+            && valid_package_name(tokens[1])) {
+            config.name = tokens[1];
+        } else if (tokens[0] == "version" && tokens.size() == 2 && config.version.empty()
+            && valid_package_version(tokens[1])) {
+            config.version = tokens[1];
+        } else if (tokens[0] == "registry" && tokens.size() == 2 && !tokens[1].empty() && config.registry.empty()) {
             config.registry = tokens[1];
-            continue;
-        }
-
-        if (tokens[0] == "require") {
-            if (tokens.size() < 2 || !valid_package_name(tokens[1])) {
-                std::println("Error: {} line {} expects 'require <package> [constraint]'", path.filename().string(),
-                    logical_line_number);
+        } else if (tokens[0] == "dependency") {
+            std::println("Error: {}:{}: replace 'dependency' with 'require' and declare configured target edges with --depends",
+                path.string(), logical_line_number);
+            return false;
+        } else if (tokens[0] == "require") {
+            if (!append_requirement(config.requirements, tokens, path, logical_line_number)) {
                 return false;
             }
-            if (std::any_of(config.requirements.begin(), config.requirements.end(),
-                    [&](const auto& requirement) { return requirement.name == tokens[1]; })) {
-                std::println("Error: package '{}' is required more than once", tokens[1]);
-                return false;
-            }
-            auto constraint_text = join_version_constraint_tokens(tokens, 2);
-            if (!constraint_text.empty()) {
-                VersionConstraint constraint;
-                if (!parse_version_constraint(constraint_text, constraint)) {
-                    std::println("Error: invalid package constraint '{}' for '{}' on line {}", constraint_text,
-                        tokens[1], logical_line_number);
-                    return false;
-                }
-            }
-            config.requirements.push_back({ .name = tokens[1], .version = std::move(constraint_text) });
-            continue;
+        } else {
+            std::println("Error: {}:{}: invalid or duplicate '{}' directive", path.string(), logical_line_number,
+                tokens[0]);
+            return false;
         }
-
-        std::println("Error: unknown {} directive '{}' on line {}", path.filename().string(), tokens[0],
-            logical_line_number);
+    }
+    if (file.bad()) {
+        std::println("Error: failed to read '{}'", path.string());
         return false;
     }
-
+    if (!format || config.name.empty() || config.version.empty()) {
+        std::println("Error: '{}' requires format 1, package and version", path.string());
+        return false;
+    }
+    for (const auto& request : config.requirements) {
+        if (request.name == config.name) {
+            std::println("Error: bspm.manifest package '{}' cannot depend on itself", config.name);
+            return false;
+        }
+    }
     return true;
 }
 
-auto parse_lock_config(const fs::path& path, LockConfig& config) -> bool {
+auto read_text_file_if_present(const fs::path& path, bool& present, std::string& contents) -> bool {
     std::error_code ec;
-    if (!fs::exists(path, ec)) {
+    present = fs::exists(path, ec);
+    if (ec) {
+        std::println("Error: couldn't inspect '{}': {}", path.string(), ec.message());
+        return false;
+    }
+    if (!present) {
+        contents.clear();
         return true;
     }
     if (!fs::is_regular_file(path, ec)) {
@@ -4684,67 +4726,219 @@ auto parse_lock_config(const fs::path& path, LockConfig& config) -> bool {
         return false;
     }
 
-    config.present = true;
-    std::ifstream file { path };
+    std::ifstream file { path, std::ios::binary };
     if (!file) {
         std::println("Error: failed to open '{}'", path.string());
         return false;
     }
+    contents.assign(std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {});
+    return true;
+}
 
-    bool saw_format = false;
-    bool saw_registry = false;
-    std::string line;
-    std::size_t line_number = 0;
-    while (std::getline(file, line)) {
-        ++line_number;
-        bool ok = true;
-        const auto tokens = tokenize_config_line(line, line_number, ok);
-        if (!ok) {
-            return false;
-        }
-        if (tokens.empty()) {
-            continue;
-        }
-
-        if (tokens[0] == "format" && tokens.size() == 2 && !saw_format) {
-            if (tokens[1] != "1") {
-                std::println("Error: unsupported bspm.lock format '{}'", tokens[1]);
-                return false;
-            }
-            saw_format = true;
-            continue;
-        }
-
-        if (tokens[0] == "registry" && tokens.size() == 3 && !saw_registry
-            && valid_git_revision(tokens[2])) {
-            config.registry_source = tokens[1];
-            config.registry_revision = tokens[2];
-            saw_registry = true;
-            continue;
-        }
-
-        if (tokens[0] == "package" && tokens.size() == 4 && valid_package_name(tokens[1])
-            && valid_git_revision(tokens[3]) && !config.packages.contains(tokens[1])) {
-            std::string version;
-            std::size_t revision = 0;
-            bool has_revision = false;
-            if (!exact_package_reference(tokens[2], version, revision, has_revision) || !has_revision) {
-                std::println("Error: invalid locked package reference '{}' on line {}", tokens[2], line_number);
-                return false;
-            }
-            config.packages.emplace(tokens[1], LockedPackage {
-                .reference = tokens[2],
-                .source_revision = tokens[3],
-            });
-            continue;
-        }
-
-        std::println("Error: invalid bspm.lock directive on line {}", line_number);
+auto parse_lock_config(const fs::path& path, LockConfig& lock) -> bool {
+    if (!read_text_file_if_present(path, lock.present, lock.original) || !lock.present) {
+        std::println("Error: cannot read bspm.lock");
         return false;
     }
+    std::istringstream input { lock.original };
+    std::string line;
+    std::size_t number = 0;
+    while (std::getline(input, line)) {
+        bool ok = true;
+        auto tokens = tokenize_config_line(line, ++number, ok);
+        if (!ok) {
+            std::println("Error: invalid quoting in bspm.lock on line {}", number);
+            return false;
+        }
+        if (!tokens.empty()) {
+            lock.entries.push_back(std::move(tokens));
+        }
+    }
 
-    if (!saw_format || !saw_registry || config.registry_source.empty() || config.packages.empty()) {
-        std::println("Error: bspm.lock must contain 'format 1', a registry revision, and at least one package");
+    // Recognize complete layouts even on update. Never use a path from the lock for I/O.
+    const auto& rows = lock.entries;
+    std::size_t index = 0;
+    const auto at = [&](std::string_view field, std::size_t size) {
+        return index < rows.size() && rows[index].size() == size && rows[index][0] == field;
+    };
+    const auto invalid = [&](std::string_view field) {
+        std::println("Error: invalid bspm.lock entry {} (expected {})", index + 1, field);
+        return false;
+    };
+    if (!at("format", 2) || (rows[0][1] != "1" && rows[0][1] != "2")) {
+        return invalid("format 1 or 2");
+    }
+    ++index;
+    if (rows[0][1] == "1") {
+        if (at("registry", 3) && !rows[1][1].empty() && valid_git_revision(rows[1][2])) {
+            lock.layout = LockLayout::GitV1;
+            lock.registry_source = rows[1][1];
+            lock.registry_revision = rows[1][2];
+        } else if (at("registry", 2)) {
+            lock.layout = LockLayout::SnapshotV1;
+        } else {
+            return invalid("format 1 registry");
+        }
+    } else if (at("registry", 4) && rows[1][2] == "git" && valid_git_revision(rows[1][3])) {
+        lock.registry_revision = rows[1][3];
+    } else if (!at("registry", 3) || rows[1][2] != "local") {
+        return invalid("format 2 registry");
+    }
+    ++index;
+    const bool git_v1 = lock.layout == LockLayout::GitV1;
+    const bool snapshot_v1 = lock.layout == LockLayout::SnapshotV1;
+    if (!git_v1) {
+        if (!snapshot_v1) {
+            if (at("registry-source", 2) && !rows[index][1].empty()) {
+                lock.registry_source = rows[index++][1];
+            } else {
+                lock.layout = LockLayout::SnapshotV2;
+            }
+        }
+        const bool named = at("project", 3) && valid_package_name(rows[index][1]) && valid_package_version(rows[index][2]);
+        const bool anonymous = !lock.registry_source.empty() && at("project", 2) && rows[index][1] == "anonymous";
+        if (anonymous) {
+            lock.layout = LockLayout::AnonymousV2;
+        }
+        if (!named && !anonymous) {
+            return invalid("project");
+        }
+        ++index;
+    }
+
+    const auto requests = [&](bool direct) {
+        std::unordered_set<std::string> seen;
+        while (index < rows.size() && rows[index][0] != "package") {
+            const auto& request = rows[index];
+            VersionConstraint constraint;
+            if ((request[0] != "dependency" && (snapshot_v1 || request[0] != "require"))
+                || (direct && request[0] != (lock.registry_source.empty() ? "dependency" : "require"))
+                || (request.size() != 2 && request.size() != 3) || !valid_package_name(request[1])
+                || !seen.insert(request[1]).second
+                || (request.size() == 3 && !parse_version_constraint(request[2], constraint))) {
+                return invalid("unique dependency");
+            }
+            ++index;
+        }
+        return true;
+    };
+    if (!git_v1 && !requests(true)) {
+        return false;
+    }
+    while (index < rows.size()) {
+        const auto& row = rows[index];
+        std::string version;
+        std::size_t revision = 0;
+        bool exact = false;
+        if (!at("package", snapshot_v1 ? 3 : 4) || !valid_package_name(row[1]) || lock.packages.contains(row[1])
+            || !exact_package_reference(row[2], version, revision, exact) || !exact
+            || (!snapshot_v1 && !valid_git_revision(row[3]))) {
+            return invalid("unique package with exact revision and source pin");
+        }
+        auto& pin = lock.packages[row[1]];
+        pin.reference = row[2];
+        ++index;
+        if (!snapshot_v1) {
+            pin.source_revision = row[3];
+        }
+        if (git_v1) {
+            continue;
+        }
+        if (!at("source", 3) || rows[index][1] != "git" || rows[index][2].starts_with('-')) {
+            return invalid("source git");
+        }
+        ++index;
+        if (snapshot_v1) {
+            if (!at("source-revision", 2) || !valid_git_revision(rows[index][1])) {
+                return invalid("source-revision");
+            }
+            pin.source_revision = rows[index++][1];
+        }
+        if (at("build", 3) && rows[index][1] == "registry") {
+            ++index;
+            if (!at("recipe-fingerprint", 2) || rows[index][1].size() != 16
+                || rows[index][1].find_first_not_of("0123456789abcdef") != std::string::npos) {
+                return invalid("recipe-fingerprint");
+            }
+            ++index;
+        } else if (!snapshot_v1 && at("build", 3) && rows[index][1] == "source") {
+            ++index;
+        } else {
+            return invalid("build recipe");
+        }
+        if (!requests(false)) {
+            return false;
+        }
+    }
+    if (git_v1 && lock.packages.empty()) {
+        return invalid("at least one package");
+    }
+    return true;
+}
+
+// Only a missing entry means "no input". An inaccessible path or a dangling link must not
+// send a package project down the plain-folder build path or authorize a replacement.
+auto package_file_type(const fs::path& path) -> fs::file_type {
+    std::error_code ec;
+    return fs::symlink_status(path, ec).type();
+}
+
+auto load_package_requirements(const fs::path& root, DependenciesConfig& dependencies, bool required) -> bool {
+    if (package_file_type(root / RetiredDepsFileName) != fs::file_type::not_found) {
+        std::println("Error: bspm.deps is retired. Move registry and require lines into bspm.manifest "
+                     "with format 1, package and version, then remove bspm.deps in '{}'.", root.string());
+        return false;
+    }
+    const auto path = root / ManifestFileName;
+    const auto type = package_file_type(path);
+    const auto legacy = root / LegacyDependenciesFileName;
+    const auto legacy_type = package_file_type(legacy);
+    std::error_code ec;
+    if (legacy_type != fs::file_type::not_found
+        && (type != fs::file_type::regular || legacy_type != fs::file_type::regular || fs::file_size(legacy, ec) != 0 || ec)) {
+        std::println("Error: review legacy .dependencies in '{}' before using bspm.manifest.", root.string());
+        return false;
+    }
+    if (!required && type == fs::file_type::not_found) {
+        return true;
+    }
+    if (type != fs::file_type::regular) {
+        std::println("Error: expected a regular file at '{}'", path.string());
+        return false;
+    }
+    return parse_project_manifest(path, dependencies);
+}
+
+auto load_package_inputs(const fs::path& root, DependenciesConfig& dependencies, LockConfig& lock,
+    PackageResolutionMode mode = PackageResolutionMode::UseLock) -> bool {
+    if (!load_package_requirements(root, dependencies, mode == PackageResolutionMode::Inspect)) {
+        return false;
+    }
+    const auto lock_path = root / LockFileName;
+    const auto lock_type = package_file_type(lock_path);
+    if (lock_type != fs::file_type::not_found) {
+        if (lock_type != fs::file_type::regular) {
+            std::println("Error: expected a regular file at '{}'", lock_path.string());
+            return false;
+        }
+        // Full updates may replace stale pins, but must still recognize the existing layout.
+        if (!parse_lock_config(lock_path, lock)) {
+            return false;
+        }
+        if (dependencies.name.empty()) {
+            std::println("Error: bspm.lock requires a matching bspm.manifest in '{}'", root.string());
+            return false;
+        }
+        if (lock.requires_manifest_migration() && mode != PackageResolutionMode::Inspect) {
+            std::println("Error: verify the old project identity and pins with 'bspm lock --migrate' before using bspm.lock");
+            return false;
+        }
+    }
+    const std::string_view registry = dependencies.registry.empty() ? DefaultRegistryUrl : dependencies.registry;
+    if (lock.present && !lock.registry_source.empty() && lock.registry_source != registry
+        && mode != PackageResolutionMode::UpdateAll) {
+        std::println("Error: bspm.manifest selects registry '{}', but bspm.lock pins '{}'. Run 'bspm update' to switch.",
+            registry, lock.registry_source);
         return false;
     }
     return true;
@@ -4787,26 +4981,58 @@ auto write_text_file_atomically(const fs::path& path, std::string_view contents,
     return install_temporary_file(temporary_path, path, description);
 }
 
-auto write_lock_config(const fs::path& path, std::string_view registry_source, std::string_view registry_revision,
-    const std::unordered_map<std::string, LockedPackage>& packages) -> bool {
-    std::vector<std::string> package_names;
-    package_names.reserve(packages.size());
-    for (const auto& [name, package] : packages) {
-        static_cast<void>(package);
-        package_names.push_back(name);
+auto lock_is_unchanged(const fs::path& path, const LockConfig& lock) -> bool {
+    if (!lock.present) {
+        return package_file_type(path) == fs::file_type::not_found;
     }
-    std::sort(package_names.begin(), package_names.end());
-
-    std::string contents { "format 1\n" };
-    contents += "registry " + quote_arg(registry_source) + ' ' + std::string { registry_revision } + "\n";
-    for (const auto& name : package_names) {
-        const auto& package = packages.at(name);
-        contents += "package " + name + ' ' + package.reference + ' ' + package.source_revision + "\n";
-    }
-    return write_text_file_atomically(path, contents, "lockfile");
+    bool present = false;
+    std::string contents;
+    return package_file_type(path) == fs::file_type::regular
+        && read_text_file_if_present(path, present, contents) && present && contents == lock.original;
 }
 
-auto validate_registry_config(const fs::path& registry_root) -> bool {
+auto write_lock_config(const fs::path& path, const LockConfig& lock, const LockEntries& entries) -> bool {
+    const auto staging = path.parent_path() / ".bspm.lock.tmp";
+    std::error_code ec;
+    if (!fs::create_directory(staging, ec)) {
+        std::println("Error: cannot reserve '{}' for writing bspm.lock", staging.string());
+        return false;
+    }
+    const auto temporary = staging / LockFileName;
+    std::ofstream output { temporary, std::ios::binary };
+    for (const auto& row : entries) {
+        if (row.front() == "package" && entries.front()[1] == "2") {
+            output << '\n';
+        }
+        output << row.front();
+        for (std::size_t i = 1; i < row.size(); ++i) {
+            const auto& value = row[i];
+            output << ' ';
+            if (value.starts_with('#') || value.find_first_of(" \t\"\\") != std::string::npos) {
+                output << std::quoted(value);
+            } else {
+                output << value;
+            }
+        }
+        output << '\n';
+    }
+    output.close();
+    bool success = false;
+    if (!output) {
+        std::println("Error: failed to stage bspm.lock");
+    } else if (!lock_is_unchanged(path, lock)) {
+        std::println("Error: bspm.lock changed while resolving, retry the command");
+    } else {
+        success = install_temporary_file(temporary, path, "lockfile");
+    }
+    if (!success) {
+        fs::remove(temporary, ec);
+    }
+    fs::remove(staging, ec);
+    return success;
+}
+
+auto validate_registry_config(const fs::path& registry_root, std::string& registry_name) -> bool {
     const auto path = registry_root / "registry.bspm";
     std::ifstream file { path };
     if (!file) {
@@ -4814,7 +5040,7 @@ auto validate_registry_config(const fs::path& registry_root) -> bool {
         return false;
     }
 
-    std::string registry_name;
+    registry_name.clear();
     std::string format;
     std::string line;
     std::size_t line_number = 0;
@@ -4918,6 +5144,11 @@ auto parse_package_metadata(const fs::path& path, PackageMetadata& metadata) -> 
             metadata.source_kind = tokens[1];
             metadata.source = tokens[2];
         } else if (tokens[0] == "source-revision" && tokens.size() == 2 && metadata.source_revision.empty()) {
+            if (!valid_git_revision(tokens[1])) {
+                std::println("Error: {}:{}: source-revision requires a 40-digit hexadecimal Git commit ID",
+                    path.string(), logical_line_number);
+                return false;
+            }
             metadata.source_revision = tokens[1];
         } else if (tokens[0] == "build" && tokens.size() == 3 && metadata.build_location.empty()) {
             metadata.build_location = tokens[1];
@@ -4928,36 +5159,30 @@ auto parse_package_metadata(const fs::path& path, PackageMetadata& metadata) -> 
             && std::find(metadata.export_targets.begin(), metadata.export_targets.end(), tokens[1])
                 == metadata.export_targets.end()) {
             metadata.export_targets.push_back(tokens[1]);
-        } else if (tokens[0] == "require" && tokens.size() >= 2 && valid_package_name(tokens[1])) {
-            if (std::any_of(metadata.requirements.begin(), metadata.requirements.end(),
-                    [&](const auto& requirement) { return requirement.name == tokens[1]; })) {
-                std::println("Error: package '{}' is required more than once in '{}'", tokens[1], path.string());
+        } else if (tokens[0] == "require" || tokens[0] == "dependency") {
+            if (!append_requirement(metadata.requirements, tokens, path, logical_line_number)) {
                 return false;
             }
-            auto constraint_text = join_version_constraint_tokens(tokens, 2);
-            if (!constraint_text.empty()) {
-                VersionConstraint constraint;
-                if (!parse_version_constraint(constraint_text, constraint)) {
-                    std::println("Error: invalid package constraint '{}' for '{}' in '{}'", constraint_text,
-                        tokens[1], path.string());
-                    return false;
-                }
-            }
-            metadata.requirements.push_back({ .name = tokens[1], .version = std::move(constraint_text) });
         } else {
             std::println("Error: invalid package.bspm directive on line {}", logical_line_number);
             return false;
         }
     }
 
+    const auto recipe = metadata.build_manifest.lexically_normal();
+    if (recipe.has_root_path() || (!recipe.empty() && *recipe.begin() == "..")) {
+        std::println("Error: expected a package build recipe inside the package root in '{}'", path.string());
+        return false;
+    }
     if (!valid_package_name(metadata.name) || !valid_package_version(metadata.version) || !saw_package_revision
         || metadata.source_kind != "git" || metadata.source.empty() || metadata.source.front() == '-'
-        || !valid_git_revision(metadata.source_revision)
+        || metadata.source_revision.empty()
         || (metadata.build_location != "registry" && metadata.build_location != "source")
         || metadata.build_manifest.empty()) {
         std::println("Error: incomplete or unsupported package metadata in '{}'", path.string());
         return false;
     }
+    std::ranges::sort(metadata.requirements, {}, &PackageRequirement::name);
     return true;
 }
 
@@ -5074,7 +5299,7 @@ auto checkout_registry_revision(const fs::path& registry_root, std::string_view 
 
 auto materialize_registry(const ProjectConfig& project, std::string_view configured_registry,
     std::string_view locked_revision, fs::path& registry_root, std::string& registry_source,
-    std::string& registry_revision) -> bool {
+    std::string& registry_revision, std::string& registry_name) -> bool {
     registry_source
         = configured_registry.empty() ? std::string { DefaultRegistryUrl } : std::string { configured_registry };
     fs::path local_candidate { registry_source };
@@ -5095,7 +5320,7 @@ auto materialize_registry(const ProjectConfig& project, std::string_view configu
                 registry_root.string(), registry_revision, locked_revision);
             return false;
         }
-        return validate_registry_config(registry_root);
+        return validate_registry_config(registry_root, registry_name);
     }
 
     registry_root = project.root / ".bspm" / "registry";
@@ -5154,7 +5379,7 @@ auto materialize_registry(const ProjectConfig& project, std::string_view configu
             locked_revision);
         return false;
     }
-    return validate_registry_config(registry_root);
+    return validate_registry_config(registry_root, registry_name);
 }
 
 auto resolve_local_git_source(std::string_view source, const fs::path& package_metadata_path) -> std::string {
@@ -5202,7 +5427,10 @@ auto materialize_package_source(const ProjectConfig& project, const PackageMetad
             return false;
         }
         std::println("fetch package: {} {}", metadata.name, metadata.version);
-        const std::vector<std::string> clone_args { "clone", "--no-checkout", quote_arg(source), path_arg(source_root) };
+        // A temporary clone must not share read-only Git objects with the source checkout.
+        const std::vector<std::string> clone_args {
+            "clone", "--no-checkout", "--no-hardlinks", quote_arg(source), path_arg(source_root)
+        };
         if (!run_git(clone_args)) {
             fs::remove_all(source_root, ec);
             return false;
@@ -5238,21 +5466,25 @@ auto materialize_package_source(const ProjectConfig& project, const PackageMetad
     return true;
 }
 
-auto import_package_targets(ProjectConfig& project, const PackageMetadata& metadata, const fs::path& source_root,
-    const fs::path& metadata_path, PackageTargetInterface& package_interface) -> bool {
-    const auto manifest_root = metadata.build_location == "registry" ? metadata_path.parent_path() : source_root;
-    const auto manifest_path = metadata.build_location == "registry"
-        ? metadata_path.parent_path() / metadata.build_manifest
-        : source_root / metadata.build_manifest;
-    const auto absolute_manifest_root = fs::absolute(manifest_root).lexically_normal();
-    const auto absolute_manifest_path = fs::absolute(manifest_path).lexically_normal();
-    if (!path_is_within_or_equal(absolute_manifest_path, absolute_manifest_root)) {
-        std::println("Error: package build manifest '{}' escapes its package root", metadata.build_manifest.string());
+auto check_package_recipe(const fs::path& root, const fs::path& recipe) -> bool {
+    std::error_code ec;
+    const auto package_root = fs::canonical(root, ec);
+    if (!ec && !recipe.has_root_path()) {
+        const auto path = fs::canonical(root / recipe, ec);
+        if (!ec && path_is_within_or_equal(path, package_root) && fs::is_regular_file(path, ec)) {
+            return true;
+        }
+    }
+    std::println("Error: expected a package build recipe '{}' inside '{}'", recipe.string(), root.string());
+    return false;
+}
+
+auto read_package_interface(const PackageMetadata& metadata, const fs::path& manifest_root,
+    ProjectConfig& package_project, PackageTargetInterface& package_interface) -> bool {
+    if (!check_package_recipe(manifest_root, metadata.build_manifest)) {
         return false;
     }
-
-    ProjectConfig package_project;
-    if (!parse_project_config(absolute_manifest_path, package_project)) {
+    if (!parse_project_config(manifest_root / metadata.build_manifest, package_project)) {
         return false;
     }
 
@@ -5296,16 +5528,42 @@ auto import_package_targets(ProjectConfig& project, const PackageMetadata& metad
         }
     }
 
+    return true;
+}
+
+auto import_package_targets(ProjectConfig& project, const PackageMetadata& metadata, const fs::path& source_root,
+    const fs::path& metadata_path, PackageTargetInterface& package_interface) -> bool {
+    const auto manifest_root = metadata.build_location == "registry" ? metadata_path.parent_path() : source_root;
+    ProjectConfig package_project;
+    if (!read_package_interface(metadata, manifest_root, package_project, package_interface)) {
+        return false;
+    }
     for (auto target : package_project.targets) {
         const auto local_name = target.name;
         target.name = metadata.name + "::" + local_name;
+        target.package = true;
         target.path = fs::absolute(source_root / target.path).lexically_normal();
+        if (!path_is_within_or_equal(target.path, source_root)) {
+            std::println("Error: package target '{}' is outside its source tree", target.name);
+            return false;
+        }
         for (auto& dependency : target.dependencies) {
             if (!dependency.starts_with('@') && dependency.find("::") == std::string::npos) {
                 dependency = metadata.name + "::" + dependency;
             }
         }
 
+        // Legacy recipes declare their library edges in package.bspm, outside the target definition.
+        if (target.name == package_interface.default_target) {
+            for (const auto& request : metadata.requirements) {
+                if (request.implicit_target) {
+                    const auto alias = "@" + request.name;
+                    if (std::find(target.dependencies.begin(), target.dependencies.end(), alias) == target.dependencies.end()) {
+                        target.dependencies.push_back(alias);
+                    }
+                }
+            }
+        }
         if (find_target(project, target.name)) {
             std::println("Error: package target '{}' is defined more than once", target.name);
             return false;
@@ -5349,6 +5607,10 @@ auto resolve_and_validate_project_dependencies(
             }
 
             const auto* dependency_package = package_owning_target(dependency);
+            if (consumer_package && !dependency_package) {
+                std::println("Error: package target '{}' cannot depend on project target '{}'", target.name, dependency);
+                return false;
+            }
             if (dependency_package && (!consumer_package || *dependency_package != *consumer_package)) {
                 const auto& package_interface = package_interfaces.at(*dependency_package);
                 if (!package_interface.exported_targets.contains(dependency)) {
@@ -5390,11 +5652,15 @@ struct PackageResolutionFailure {
     std::string message;
 };
 
-struct PackageResolutionSnapshot {
-    fs::path registry_root;
-    std::string registry_source;
-    std::string registry_revision;
+struct RegistryIndex {
+    fs::path root;
+    std::string name;
     std::unordered_map<std::string, std::string> baseline;
+    std::unordered_map<std::string, std::vector<RegistryPackageCandidate>> candidates;
+};
+
+struct PackageSolution {
+    std::vector<RegistryPackageCandidate> order;
     std::unordered_map<std::string, LockedPackage> packages;
 };
 
@@ -5403,7 +5669,7 @@ auto package_reference(const RegistryPackageCandidate& candidate) -> std::string
 }
 
 auto load_registry_package_candidates(const fs::path& registry_root, std::string_view package,
-    std::vector<RegistryPackageCandidate>& candidates) -> bool {
+    std::vector<RegistryPackageCandidate>& candidates, std::string_view pinned_version = {}) -> bool {
     candidates.clear();
     const auto package_root = registry_root / "packages" / fs::path { package };
     std::error_code ec;
@@ -5429,11 +5695,14 @@ auto load_registry_package_candidates(const fs::path& registry_root, std::string
 
         SemanticVersion semantic_version;
         const auto version = it->path().filename().string();
-        if (!parse_semantic_version(version, semantic_version)) {
+        if ((!pinned_version.empty() && version != pinned_version) || !parse_semantic_version(version, semantic_version)) {
             continue;
         }
 
         const auto metadata_path = it->path() / "package.bspm";
+        if (package_file_type(metadata_path) == fs::file_type::not_found) {
+            continue;
+        }
         PackageMetadata metadata;
         if (!parse_package_metadata(metadata_path, metadata)) {
             return false;
@@ -5526,115 +5795,60 @@ auto record_package_resolution_failure(PackageResolutionFailure& failure, std::s
     }
 }
 
-auto prepare_project_packages(ProjectConfig& project, PackageResolutionMode mode = PackageResolutionMode::UseLock,
-    std::string_view update_package = {}, PackageResolutionSnapshot* snapshot = nullptr) -> bool {
-    const auto dependencies_path = project.root / DependenciesFileName;
-    const auto lock_path = project.root / LockFileName;
-    std::error_code dependency_ec;
-    if (!fs::exists(dependencies_path, dependency_ec)
-        && fs::is_regular_file(project.root / ".dependencies", dependency_ec)) {
-        std::println("Error: legacy .dependencies found; rename it to bspm.deps");
+auto normalize_registry_root(const fs::path& argument, fs::path& root) -> bool {
+    root = fs::absolute(argument).lexically_normal();
+    std::error_code ec;
+    if (fs::is_regular_file(root, ec) && root.filename() == "registry.bspm") {
+        root = root.parent_path();
+    }
+    ec.clear();
+    if (!fs::is_directory(root, ec)) {
+        std::println("Error: '{}' is not a registry directory", root.string());
         return false;
     }
+    return true;
+}
 
-    DependenciesConfig dependencies;
-    if (!parse_dependencies_config(dependencies_path, dependencies)) {
+auto load_registry_index(const fs::path& root, RegistryIndex& registry) -> bool {
+    if (!normalize_registry_root(root, registry.root) || !validate_registry_config(registry.root, registry.name)
+        || !parse_registry_baseline(registry.root, registry.baseline)) {
         return false;
     }
+    return true;
+}
 
-    if (project.implicit_single_target) {
-        if (project.targets.size() != 1) {
-            std::println("Error: implicit project '{}' must contain exactly one target", project.root.string());
-            return false;
-        }
-        for (const auto& requirement : dependencies.requirements) {
-            const auto dependency = "@" + requirement.name;
-            if (std::find(project.targets.front().dependencies.begin(), project.targets.front().dependencies.end(),
-                    dependency)
-                == project.targets.front().dependencies.end()) {
-                project.targets.front().dependencies.push_back(dependency);
-            }
-        }
+auto registry_candidates_for(RegistryIndex& registry, std::string_view package, std::string_view pinned_version = {})
+    -> std::vector<RegistryPackageCandidate>* {
+    auto cached = registry.candidates.find(std::string { package });
+    if (cached != registry.candidates.end()) {
+        return &cached->second;
     }
 
-    LockConfig lock;
-    if (mode != PackageResolutionMode::UpdateAll && !parse_lock_config(lock_path, lock)) {
-        return false;
+    std::vector<RegistryPackageCandidate> candidates;
+    if (!load_registry_package_candidates(registry.root, package, candidates, pinned_version)) {
+        return nullptr;
     }
-    if (dependencies.requirements.empty()) {
-        if (mode == PackageResolutionMode::UpdatePackage) {
-            std::println("Error: '{}' is not a direct requirement in bspm.deps", update_package);
-            return false;
-        }
-        if (mode == PackageResolutionMode::UseLock && lock.present) {
-            std::println("Error: bspm.lock contains packages, but bspm.deps has no requirements; run 'bspm update'");
-            return false;
-        }
-        if (!resolve_and_validate_project_dependencies(project, {})) {
-            return false;
-        }
-        if (mode != PackageResolutionMode::UseLock) {
-            std::error_code remove_ec;
-            fs::remove(lock_path, remove_ec);
-            if (remove_ec) {
-                std::println("Error: couldn't remove obsolete lockfile '{}': {}", lock_path.string(),
-                    remove_ec.message());
-                return false;
-            }
-        }
-        return true;
-    }
+    return &registry.candidates.emplace(std::string { package }, std::move(candidates)).first->second;
+}
 
-    const std::string requested_registry_source = dependencies.registry.empty()
-        ? std::string { DefaultRegistryUrl }
-        : dependencies.registry;
-    if (lock.present && lock.registry_source != requested_registry_source
-        && mode != PackageResolutionMode::UpdateAll) {
-        std::println("Error: bspm.deps selects registry '{}', but bspm.lock pins '{}'; run 'bspm update' to resolve everything",
-            requested_registry_source, lock.registry_source);
-        return false;
-    }
-
-    fs::path registry_root;
-    std::string registry_source;
-    std::string registry_revision;
-    const auto locked_registry_revision
-        = mode == PackageResolutionMode::UseLock || mode == PackageResolutionMode::ReconcileLock
-        ? std::string_view { lock.registry_revision }
-        : std::string_view {};
-    if (!materialize_registry(project, dependencies.registry, locked_registry_revision, registry_root,
-            registry_source, registry_revision)) {
-        return false;
-    }
-
-    std::unordered_map<std::string, std::string> baseline;
-    if (!parse_registry_baseline(registry_root, baseline)) {
-        return false;
-    }
-
+// Read registry metadata only. Source checkouts, target imports and lock writes belong to callers.
+auto resolve_package_graph(RegistryIndex& registry, const DependenciesConfig& dependencies,
+    const LockConfig& lock, PackageResolutionMode mode, std::string_view update_package, PackageSolution& solution)
+    -> bool {
     if (mode == PackageResolutionMode::UpdatePackage
         && std::none_of(dependencies.requirements.begin(), dependencies.requirements.end(),
             [&](const auto& requirement) { return requirement.name == update_package; })) {
-        std::println("Error: '{}' is not a direct requirement in bspm.deps", update_package);
+        std::println("Error: '{}' is not a direct requirement in bspm.manifest", update_package);
         return false;
     }
 
-    std::unordered_map<std::string, std::vector<RegistryPackageCandidate>> candidate_cache;
+    const auto root_name = dependencies.name.empty() ? std::string { "project" } : dependencies.name;
     PackageResolutionFailure resolution_failure;
     PackageSolverState solved_state;
     bool resolver_error = false;
-
-    const auto candidates_for = [&](std::string_view package) -> std::vector<RegistryPackageCandidate>* {
-        auto cached = candidate_cache.find(std::string { package });
-        if (cached != candidate_cache.end()) {
-            return &cached->second;
-        }
-        std::vector<RegistryPackageCandidate> candidates;
-        if (!load_registry_package_candidates(registry_root, package, candidates)) {
-            resolver_error = true;
-            return nullptr;
-        }
-        return &candidate_cache.emplace(std::string { package }, std::move(candidates)).first->second;
+    const auto pinned = [&](const PackageSolverState& state, const std::string& name) {
+        return lock.present && mode != PackageResolutionMode::UpdateAll
+            && !(mode == PackageResolutionMode::UpdatePackage && state.updateable_packages.contains(name));
     };
 
     std::function<bool(PackageSolverState, std::vector<PendingPackageRequirement>)> solve_packages
@@ -5646,13 +5860,33 @@ auto prepare_project_packages(ProjectConfig& project, PackageResolutionMode mode
 
               auto current = std::move(pending.back());
               pending.pop_back();
+              const auto& name = current.requirement.name;
+              // A cyclic candidate can still be replaced by an older compatible release.
+              if (name == dependencies.name
+                  || std::find(current.path.begin() + 1, current.path.end(), name) != current.path.end()) {
+                  std::string path;
+                  for (const auto& parent : current.path) {
+                      path += parent + " -> ";
+                  }
+                  if (resolution_failure.score < current.path.size() * 100) {
+                      resolution_failure.score = current.path.size() * 100;
+                      resolution_failure.message = "cyclic package dependency involving '" + name + "': " + path + name;
+                  }
+                  return false;
+              }
+              if (current.allow_update) {
+                  state.updateable_packages.insert(name);
+              }
+              const bool use_locked_package = pinned(state, name);
               std::string constraint_text;
-              if (!package_constraint_text(current.requirement, baseline, constraint_text)) {
+              if (use_locked_package && current.requirement.version.empty() && lock.packages.contains(name)) {
+                  constraint_text = lock.packages.at(name).reference;
+              } else if (!package_constraint_text(current.requirement, registry.baseline, constraint_text)) {
                   PackageConstraintSource source { .constraint = {}, .path = current.path };
                   source.constraint.text = "<missing baseline>";
-                  state.constraints[current.requirement.name].push_back(std::move(source));
-                  record_package_resolution_failure(resolution_failure, current.requirement.name,
-                      state.constraints[current.requirement.name], "no requested version or registry baseline");
+                  state.constraints[name].push_back(std::move(source));
+                  record_package_resolution_failure(resolution_failure, name,
+                      state.constraints[name], "no requested version or registry baseline");
                   return false;
               }
 
@@ -5660,42 +5894,49 @@ auto prepare_project_packages(ProjectConfig& project, PackageResolutionMode mode
               if (!parse_version_constraint(constraint_text, constraint)) {
                   PackageConstraintSource source { .constraint = {}, .path = current.path };
                   source.constraint.text = constraint_text;
-                  state.constraints[current.requirement.name].push_back(std::move(source));
-                  record_package_resolution_failure(resolution_failure, current.requirement.name,
-                      state.constraints[current.requirement.name], "invalid semantic-version constraint");
+                  state.constraints[name].push_back(std::move(source));
+                  record_package_resolution_failure(resolution_failure, name,
+                      state.constraints[name], "invalid semantic-version constraint");
                   return false;
               }
-              state.constraints[current.requirement.name].push_back({
+              state.constraints[name].push_back({
                   .constraint = std::move(constraint),
                   .path = current.path,
               });
-              if (current.allow_update) {
-                  state.updateable_packages.insert(current.requirement.name);
-              }
 
-              auto* candidates = candidates_for(current.requirement.name);
+              // A full lock check must not depend on unrelated releases in a local snapshot.
+              std::string_view pinned_version;
+              if (use_locked_package && mode != PackageResolutionMode::UpdatePackage && lock.packages.contains(name)) {
+                  const std::string_view reference = lock.packages.at(name).reference;
+                  pinned_version = reference.substr(0, reference.find('#'));
+              }
+              auto* candidates = registry_candidates_for(registry, name, pinned_version);
               if (!candidates) {
+                  resolver_error = true;
                   return false;
               }
-              const auto& constraints = state.constraints.at(current.requirement.name);
-              if (const auto selected = state.selections.find(current.requirement.name);
+              if (candidates->empty()) {
+                  record_package_resolution_failure(resolution_failure, name, state.constraints.at(name),
+                      pinned_version.empty() ? "package is not present in the registry"
+                                             : "missing package.bspm for the locked version");
+                  return false;
+              }
+              const auto& constraints = state.constraints.at(name);
+              if (const auto selected = state.selections.find(name);
                   selected != state.selections.end()) {
                   if (candidate_satisfies_constraints((*candidates)[selected->second], constraints)) {
                       return solve_packages(std::move(state), std::move(pending));
                   }
-                  record_package_resolution_failure(resolution_failure, current.requirement.name, constraints,
+                  record_package_resolution_failure(resolution_failure, name, constraints,
                       "selected versions have incompatible requirements");
                   return false;
               }
 
               std::vector<std::size_t> candidate_indices;
-              const bool use_locked_package = lock.present && mode != PackageResolutionMode::UpdateAll
-                  && !(mode == PackageResolutionMode::UpdatePackage
-                      && state.updateable_packages.contains(current.requirement.name));
               if (use_locked_package) {
-                  const auto locked = lock.packages.find(current.requirement.name);
+                  const auto locked = lock.packages.find(name);
                   if (locked == lock.packages.end()) {
-                      record_package_resolution_failure(resolution_failure, current.requirement.name, constraints,
+                      record_package_resolution_failure(resolution_failure, name, constraints,
                           "bspm.lock is out of date because the package is not locked; run 'bspm update'");
                       return false;
                   }
@@ -5706,7 +5947,7 @@ auto prepare_project_packages(ProjectConfig& project, PackageResolutionMode mode
                       }
                   }
                   if (candidate_indices.empty()) {
-                      record_package_resolution_failure(resolution_failure, current.requirement.name, constraints,
+                      record_package_resolution_failure(resolution_failure, name, constraints,
                           "locked version '" + locked->second.reference + "' is unavailable in the pinned registry");
                       return false;
                   }
@@ -5724,11 +5965,11 @@ auto prepare_project_packages(ProjectConfig& project, PackageResolutionMode mode
                   }
 
                   auto branch = state;
-                  branch.selections[current.requirement.name] = candidate_index;
+                  branch.selections[name] = candidate_index;
                   auto branch_pending = pending;
                   auto dependency_path = current.path;
-                  dependency_path.push_back(current.requirement.name);
-                  const bool update_dependencies = branch.updateable_packages.contains(current.requirement.name);
+                  dependency_path.push_back(name);
+                  const bool update_dependencies = branch.updateable_packages.contains(name);
                   for (auto dependency = candidate.metadata.requirements.rbegin();
                       dependency != candidate.metadata.requirements.rend(); ++dependency) {
                       branch_pending.push_back({
@@ -5745,24 +5986,26 @@ auto prepare_project_packages(ProjectConfig& project, PackageResolutionMode mode
                   }
               }
 
-              record_package_resolution_failure(resolution_failure, current.requirement.name, constraints,
+              record_package_resolution_failure(resolution_failure, name, constraints,
                   use_locked_package
                       ? "bspm.lock is out of date because its locked version does not satisfy all constraints; run 'bspm update'"
                       : "no available version satisfies all constraints");
               return false;
           };
 
+    // Stabilize solver choices and output without reordering the project's own target dependencies.
+    auto roots = dependencies.requirements;
+    std::ranges::sort(roots, {}, &PackageRequirement::name);
     std::vector<PendingPackageRequirement> pending;
-    for (auto requirement = dependencies.requirements.rbegin(); requirement != dependencies.requirements.rend();
-        ++requirement) {
+    for (auto requirement = roots.rbegin(); requirement != roots.rend(); ++requirement) {
         if (mode != PackageResolutionMode::UpdatePackage || requirement->name != update_package) {
-            pending.push_back({ .requirement = *requirement, .path = { "project" } });
+            pending.push_back({ .requirement = *requirement, .path = { root_name } });
         }
     }
     if (mode == PackageResolutionMode::UpdatePackage) {
         const auto root = std::find_if(dependencies.requirements.begin(), dependencies.requirements.end(),
             [&](const auto& requirement) { return requirement.name == update_package; });
-        pending.push_back({ .requirement = *root, .path = { "project" }, .allow_update = true });
+        pending.push_back({ .requirement = *root, .path = { root_name }, .allow_update = true });
     }
 
     if (!solve_packages({}, std::move(pending))) {
@@ -5772,103 +6015,650 @@ auto prepare_project_packages(ProjectConfig& project, PackageResolutionMode mode
         return false;
     }
 
-    if (snapshot) {
-        snapshot->registry_root = registry_root;
-        snapshot->registry_source = registry_source;
-        snapshot->registry_revision = registry_revision;
-        snapshot->baseline = baseline;
-        snapshot->packages.clear();
-        for (const auto& [package, selected] : solved_state.selections) {
-            const auto cached = candidate_cache.find(package);
-            if (cached == candidate_cache.end() || selected >= cached->second.size()) {
-                std::println("Error: internal resolver error: package '{}' was not selected", package);
-                return false;
-            }
-            const auto& candidate = cached->second[selected];
-            snapshot->packages.emplace(package, LockedPackage {
-                .reference = package_reference(candidate),
-                .source_revision = candidate.metadata.source_revision,
-            });
-        }
-        return true;
-    }
-
-    enum class PackageVisitState { Visiting, Visited };
-    std::unordered_map<std::string, PackageVisitState> states;
-    std::unordered_map<std::string, LockedPackage> resolved_packages;
-    PackageTargetInterfaces package_interfaces;
-    std::function<bool(std::string_view)> materialize_selected_package = [&](std::string_view package) {
-        if (const auto state = states.find(std::string { package }); state != states.end()) {
-            if (state->second == PackageVisitState::Visiting) {
-                std::println("Error: cyclic package dependency involving '{}'", package);
-                return false;
-            }
+    // Check every pin before fetching any source and emit each library once, dependencies first.
+    std::function<bool(const std::string&)> append = [&](const std::string& name) {
+        if (solution.packages.contains(name)) {
             return true;
         }
-        states[std::string { package }] = PackageVisitState::Visiting;
-
-        const auto selected = solved_state.selections.find(std::string { package });
-        const auto cached = candidate_cache.find(std::string { package });
-        if (selected == solved_state.selections.end() || cached == candidate_cache.end()) {
-            std::println("Error: internal resolver error: package '{}' was not selected", package);
+        const auto& candidate = registry.candidates.at(name).at(solved_state.selections.at(name));
+        if (candidate.metadata.build_location == "registry"
+            && !check_package_recipe(candidate.metadata_path.parent_path(), candidate.metadata.build_manifest)) {
             return false;
         }
-        const auto& candidate = cached->second[selected->second];
-        for (const auto& dependency : candidate.metadata.requirements) {
-            if (!materialize_selected_package(dependency.name)) {
+        const auto reference = package_reference(candidate);
+        if (pinned(solved_state, name)) {
+            const auto& locked = lock.packages.at(name);
+            if (locked.reference != reference || !git_revisions_equal(locked.source_revision, candidate.metadata.source_revision)) {
+                std::println("Error: locked package '{} {}' does not match the pinned registry metadata", name, reference);
                 return false;
             }
         }
-
-        const auto resolved_reference = package_reference(candidate);
-        const bool use_locked_package = lock.present && mode != PackageResolutionMode::UpdateAll
-            && !(mode == PackageResolutionMode::UpdatePackage
-                && solved_state.updateable_packages.contains(std::string { package }));
-        if (use_locked_package) {
-            const auto& locked = lock.packages.at(std::string { package });
-            if (locked.reference != resolved_reference
-                || !git_revisions_equal(locked.source_revision, candidate.metadata.source_revision)) {
-                std::println("Error: locked package '{} {}' does not match the pinned registry metadata", package,
-                    locked.reference);
+        for (const auto& request : candidate.metadata.requirements) {
+            if (!append(request.name)) {
                 return false;
             }
         }
-        resolved_packages[std::string { package }] = LockedPackage {
-            .reference = resolved_reference,
-            .source_revision = candidate.metadata.source_revision,
-        };
-
-        fs::path source_root;
-        PackageTargetInterface package_interface;
-        if (!materialize_package_source(project, candidate.metadata, candidate.metadata_path, source_root)
-            || !import_package_targets(
-                project, candidate.metadata, source_root, candidate.metadata_path, package_interface)) {
-            return false;
-        }
-        package_interfaces.emplace(std::string { package }, std::move(package_interface));
-        states[std::string { package }] = PackageVisitState::Visited;
+        solution.packages.emplace(name, LockedPackage { reference, candidate.metadata.source_revision });
+        solution.order.push_back(candidate);
         return true;
     };
-
-    for (const auto& requirement : dependencies.requirements) {
-        if (!materialize_selected_package(requirement.name)) {
+    for (const auto& request : roots) {
+        if (!append(request.name)) {
             return false;
         }
     }
-
-    if (mode == PackageResolutionMode::UseLock && lock.present
-        && resolved_packages.size() != lock.packages.size()) {
+    if ((mode == PackageResolutionMode::UseLock || mode == PackageResolutionMode::Inspect) && lock.present
+        && solution.packages.size() != lock.packages.size()) {
         std::println("Error: bspm.lock contains packages that are no longer required; run 'bspm update'");
         return false;
     }
-    if (!resolve_and_validate_project_dependencies(project, package_interfaces)) {
-        return false;
+    return true;
+}
+
+// Git format 1 locks identify recipes only by the Git tree. Do not migrate uncommitted edits
+// into a supposedly reproducible lock. Use local objects only and leave the index untouched.
+auto check_registry_tree(const RegistryIndex& registry, const std::string& revision, const PackageSolution& solution)
+    -> bool {
+    if (revision.empty()) {
+        return true;
     }
-    if ((mode != PackageResolutionMode::UseLock || !lock.present)
-        && !write_lock_config(lock_path, registry_source, registry_revision, resolved_packages)) {
+    std::vector<fs::path> files { "registry.bspm", "baseline.bspm" };
+    for (const auto& candidate : solution.order) {
+        const auto relative = candidate.metadata_path.lexically_relative(registry.root);
+        files.push_back(relative);
+        if (candidate.metadata.build_location == "registry") {
+            files.push_back((relative.parent_path() / candidate.metadata.build_manifest).lexically_normal());
+        }
+    }
+    std::vector<std::string> args { "--no-optional-locks", "--literal-pathspecs", "-c", "protocol.allow=never",
+        "-C", path_arg(registry.root), "diff", "--quiet", "--no-ext-diff", "--no-textconv", revision, "--" };
+    for (const auto& file : files) {
+        // diff alone ignores newly created, untracked files.
+        const std::array<std::string, 7> exists { "-c", "protocol.allow=never", "-C", path_arg(registry.root),
+            "cat-file", "-e", quote_arg(revision + ":" + file.generic_string()) };
+        if (!run_git(exists)) {
+            std::println("Error: '{}' is missing from registry revision {}", file.generic_string(), revision);
+            return false;
+        }
+        args.push_back(path_arg(file));
+    }
+    if (!run_git(args)) {
+        std::println("Error: registry files do not match the pinned registry revision {}", revision);
         return false;
     }
     return true;
+}
+
+struct PackageFingerprint : Fingerprint {
+    auto file(const fs::path& path) -> bool {
+        if (package_file_type(path) != fs::file_type::regular) {
+            return false;
+        }
+        std::ifstream input { path, std::ios::binary };
+        std::array<char, 16384> buffer;
+        while (input) {
+            input.read(buffer.data(), buffer.size());
+            add({ buffer.data(), static_cast<std::size_t>(input.gcount()) });
+        }
+        return input.eof() && !input.bad();
+    }
+};
+
+auto recipe_fingerprint(const fs::path& path, std::string& result) -> bool {
+    // Use line-delimited FNV-1a, independent of checkout line endings.
+    std::ifstream stream { path, std::ios::binary };
+    PackageFingerprint fingerprint;
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.ends_with('\r')) {
+            line.pop_back();
+        }
+        fingerprint.add(line);
+    }
+    if (stream.bad() || !stream.eof()) {
+        std::println("Error: cannot read package recipe '{}'", path.string());
+        return false;
+    }
+    result = fingerprint.key();
+    return true;
+}
+
+auto append_lock_requests(LockEntries& entries, const std::vector<PackageRequirement>& requests) -> void {
+    for (const auto& request : requests) {
+        entries.push_back({ request.implicit_target ? "dependency" : "require", request.name });
+        if (!request.version.empty()) {
+            std::string normalized;
+            bool separator = false;
+            for (char c : request.version) {
+                if (c == ',' || std::isspace(static_cast<unsigned char>(c))) {
+                    separator = true;
+                } else {
+                    if (separator && !normalized.empty()) {
+                        normalized += ',';
+                    }
+                    normalized += c;
+                    separator = false;
+                }
+            }
+            entries.back().push_back(std::move(normalized));
+        }
+    }
+}
+
+auto make_lock_entries(const DependenciesConfig& dependencies, const RegistryIndex& registry,
+    const std::string& revision, const PackageSolution& solution, LockLayout layout, LockEntries& entries) -> bool {
+    const auto source = dependencies.registry.empty() ? std::string { DefaultRegistryUrl } : dependencies.registry;
+    if (layout == LockLayout::GitV1) {
+        entries = { { "format", "1" }, { "registry", source, revision } };
+        for (const auto& [name, pin] : solution.packages) {
+            entries.push_back({ "package", name, pin.reference, pin.source_revision });
+        }
+        std::sort(entries.begin() + 2, entries.end());
+        return true;
+    }
+    const bool snapshot_v1 = layout == LockLayout::SnapshotV1;
+    if (snapshot_v1) {
+        entries = { { "format", "1" }, { "registry", registry.name } };
+    } else {
+        entries = { { "format", "2" } };
+        if (revision.empty()) {
+            entries.push_back({ "registry", registry.name, "local" });
+        } else {
+            entries.push_back({ "registry", registry.name, "git", revision });
+        }
+        if (layout != LockLayout::SnapshotV2) {
+            entries.push_back({ "registry-source", source });
+        }
+    }
+    if (layout == LockLayout::AnonymousV2) {
+        entries.push_back({ "project", "anonymous" });
+    } else {
+        entries.push_back({ "project", dependencies.name, dependencies.version });
+    }
+    auto roots = dependencies.requirements;
+    std::ranges::sort(roots, {}, &PackageRequirement::name);
+    // Only the old snapshot locks spelled direct requests "dependency".
+    if (snapshot_v1 || layout == LockLayout::SnapshotV2) {
+        for (auto& root : roots) {
+            root.implicit_target = true;
+        }
+    }
+    append_lock_requests(entries, roots);
+    for (const auto& candidate : solution.order) {
+        const auto& package = candidate.metadata;
+        entries.push_back({ "package", package.name, package_reference(candidate) });
+        if (!snapshot_v1) {
+            entries.back().push_back(package.source_revision);
+        }
+        entries.push_back({ "source", "git", package.source });
+        if (snapshot_v1) {
+            entries.push_back({ "source-revision", package.source_revision });
+        }
+        if (package.build_location == "registry") {
+            const auto path = candidate.metadata_path.parent_path() / package.build_manifest;
+            std::string fingerprint;
+            if (!recipe_fingerprint(path, fingerprint)) {
+                return false;
+            }
+            entries.push_back({ "build", "registry", path.lexically_relative(registry.root).generic_string() });
+            entries.push_back({ "recipe-fingerprint", fingerprint });
+        } else {
+            // The pinned source commit covers this recipe. Verification must not fetch the source.
+            entries.push_back({ "build", "source", package.build_manifest.generic_string() });
+        }
+        append_lock_requests(entries, package.requirements);
+    }
+    return true;
+}
+
+auto verify_lock_entries(const DependenciesConfig& dependencies, const RegistryIndex& registry,
+    const std::string& revision, const PackageSolution& solution, const LockConfig& lock) -> bool {
+    // Git format 1 only records the registry and package pins checked by the resolver.
+    if (!lock.present || lock.layout == LockLayout::GitV1) {
+        return true;
+    }
+    LockEntries expected;
+    if (!make_lock_entries(dependencies, registry, revision, solution, lock.layout, expected)) {
+        return false;
+    }
+    const auto mismatch = std::ranges::mismatch(expected, lock.entries);
+    if (mismatch.in1 != expected.end() || mismatch.in2 != lock.entries.end()) {
+        std::println("Error: bspm.lock is out of date at entry {} (expected {})",
+            mismatch.in1 - expected.begin() + 1, mismatch.in1 == expected.end() ? "end of file" : mismatch.in1->front());
+        return false;
+    }
+    return true;
+}
+
+auto resolution_command(std::string_view command, std::span<const std::string_view> args) -> bool {
+    fs::path root, registry_path;
+    const bool locking = command == LockTag;
+    std::string_view option;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto arg = args[i];
+        if ((arg == "--registry" || arg == ChangeDirectoryOptTag) && i + 1 < args.size()
+            && !args[i + 1].empty() && !is_option_argument(args[i + 1])) {
+            auto& path = arg == "--registry" ? registry_path : root;
+            if (!path.empty()) {
+                std::println("Error: duplicate {} argument '{}'", command, arg);
+                return false;
+            }
+            path = args[++i];
+        } else if (option.empty() && (locking ? arg == "--check" || arg == "--migrate" || arg == "--update"
+                                             : arg == LockedOptTag)) {
+            option = arg;
+        } else if (!arg.empty() && !is_option_argument(arg) && root.empty()) {
+            root = arg;
+        } else {
+            std::println("Error: invalid {} argument '{}'. See 'bspm help {}'.", command, arg, command);
+            return false;
+        }
+    }
+    if (root.empty()) {
+        root = ".";
+    }
+    const bool refresh = option == "--update";
+    const bool migrate = option == "--migrate";
+    DependenciesConfig dependencies;
+    LockConfig lock;
+    if (!load_package_inputs(root, dependencies, lock, PackageResolutionMode::Inspect)) {
+        return false;
+    }
+    if (!lock.present && (option == LockedOptTag || option == "--check" || migrate)) {
+        std::println("Error: missing bspm.lock in '{}'", root.string());
+        return false;
+    }
+    if (refresh && lock.layout != LockLayout::Current) {
+        std::println("Error: verify and migrate the legacy bspm.lock with 'bspm lock --migrate' first");
+        return false;
+    }
+    const bool writing = locking && (!lock.present || refresh || (migrate && lock.layout != LockLayout::Current));
+    if (registry_path.empty()) {
+        std::error_code ec;
+        const fs::path configured = root / dependencies.registry;
+        if (dependencies.registry.empty() || !fs::is_directory(configured, ec)) {
+            std::println("Error: {} requires a local registry. Supply --registry <path>.", command);
+            return false;
+        }
+        registry_path = configured;
+    }
+    RegistryIndex registry;
+    if (!load_registry_index(registry_path, registry)) {
+        return false;
+    }
+    std::string revision;
+    if (lock.present && !refresh && !lock.registry_revision.empty()) {
+        if (!git_repository_revision(registry.root, revision) || !git_revisions_equal(revision, lock.registry_revision)) {
+            std::println("Error: bspm.lock requires registry revision {}", lock.registry_revision);
+            return false;
+        }
+        revision = lock.registry_revision;
+    } else if (writing && package_file_type(registry.root / ".git") != fs::file_type::not_found
+        && !git_repository_revision(registry.root, revision)) {
+        std::println("Error: cannot identify the Git revision of registry '{}'", registry.root.string());
+        return false;
+    }
+    PackageSolution solution;
+    const auto mode = refresh ? PackageResolutionMode::UpdateAll : PackageResolutionMode::Inspect;
+    if (!resolve_package_graph(registry, dependencies, lock, mode, {}, solution)
+        || (!refresh && !verify_lock_entries(dependencies, registry, revision, solution, lock))
+        || !check_registry_tree(registry, revision, solution)) {
+        return false;
+    }
+    if (writing) {
+        LockEntries entries;
+        if (!make_lock_entries(dependencies, registry, revision, solution, LockLayout::Current, entries)
+            || !write_lock_config(root / LockFileName, lock, entries)) {
+            return false;
+        }
+    }
+    if (locking) {
+        std::println("{} '{}' ({} packages)", writing ? (migrate ? "Migrated" : "Wrote") : "Verified",
+            (root / LockFileName).string(), solution.order.size());
+        return true;
+    }
+    if (!dependencies.name.empty()) {
+        std::println("project {} {}", dependencies.name, dependencies.version);
+    }
+    for (const auto& candidate : solution.order) {
+        const auto& metadata = candidate.metadata;
+        std::println("package {} {}", metadata.name, package_reference(candidate));
+        std::println("  source-revision {}", metadata.source_revision);
+        for (const auto& edge : metadata.requirements) {
+            std::println("  dependency {} {}", edge.name, solution.packages.at(edge.name).reference);
+        }
+    }
+    return true;
+}
+
+// The graph key selects a cache. Recheck its inputs and the complete solution before use.
+auto package_cache_path(const ProjectConfig& project, const LockEntries& entries, LockLayout layout) -> fs::path {
+    PackageFingerprint fingerprint;
+    // Older Git snapshots could contain recipes never verified against the Git pin.
+    if (layout == LockLayout::GitV1) {
+        fingerprint.add("verified-native-v1");
+    }
+    for (const auto& row : entries) {
+        for (const auto& field : row) {
+            fingerprint.add(field);
+        }
+        fingerprint.add("\n");
+    }
+    return project.root / ".bspm" / "v1" / fingerprint.key();
+}
+
+auto package_profile(const Context& context) -> std::string {
+    PackageFingerprint compiler;
+    auto executable = find_executable_on_path(context.cpp_c);
+    if (executable.empty()) {
+        executable = context.msvc_dev_cmd;
+    }
+    std::error_code ec;
+    compiler.add(executable.generic_string());
+    compiler.add(std::to_string(fs::last_write_time(executable, ec).time_since_epoch().count()));
+    compiler.add(std::to_string(fs::file_size(executable, ec)));
+    compiler.add(std::to_string(sizeof(void*)));
+#if defined(__aarch64__) || defined(_M_ARM64)
+    compiler.add("arm64");
+#elif defined(__x86_64__) || defined(_M_X64)
+    compiler.add("x64");
+#elif defined(__arm__) || defined(_M_ARM)
+    compiler.add("arm");
+#elif defined(__i386__) || defined(_M_IX86)
+    compiler.add("x86");
+#endif
+    for (const auto* name : { "VSCMD_ARG_TGT_ARCH", "VCToolsVersion", "PROCESSOR_ARCHITECTURE" }) {
+        if (const auto* value = std::getenv(name)) {
+            compiler.add(value);
+        }
+    }
+    return std::format("{}-{}-{}", compiler_build_name(context), build_mode_name(context), compiler.key());
+}
+
+auto snapshot_fingerprint(const fs::path& inputs, std::string& result) -> bool {
+    std::error_code ec;
+    std::vector<fs::path> files;
+    for (fs::recursive_directory_iterator it { inputs, ec }, end; !ec && it != end; it.increment(ec)) {
+        if (it->is_symlink(ec)) {
+            std::println("Error: unsupported symbolic link in package inputs '{}'", it->path().string());
+            return false;
+        }
+        if (!it->is_directory(ec)) {
+            files.push_back(it->path());
+        }
+    }
+    if (ec || files.empty()) {
+        return false;
+    }
+    std::sort(files.begin(), files.end());
+    PackageFingerprint fingerprint;
+    for (const auto& file : files) {
+        fingerprint.add(file.lexically_relative(inputs).generic_string());
+        if (!fingerprint.file(file)) {
+            return false;
+        }
+    }
+    result = fingerprint.key();
+    return true;
+}
+
+auto verify_package_snapshot(const fs::path& cache) -> bool {
+    std::string expected, actual;
+    if (!read_first_line(cache / "inputs.id", expected)
+        || !snapshot_fingerprint(cache / "inputs", actual) || expected != actual) {
+        std::println("Error: incomplete or modified package cache '{}'. Remove it and reinstall.", cache.string());
+        return false;
+    }
+    return true;
+}
+
+auto export_package_commit(const fs::path& repo, const PackageMetadata& metadata, const fs::path& destination) -> bool {
+    std::error_code ec;
+    fs::create_directories(destination, ec);
+    // Restore from the object database, never from a possibly dirty working tree or index.
+    const std::vector<std::string> args { "--no-optional-locks", "-c", "protocol.allow=never",
+        "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-C", path_arg(repo),
+        quote_arg("--work-tree=" + destination.generic_string()), "restore", "--source=" + metadata.source_revision,
+        "--worktree", "--", "." };
+    if (ec || !run_git(args)) {
+        std::println("Error: cannot export '{}' at {} from '{}'", metadata.name, metadata.source_revision, repo.string());
+        return false;
+    }
+    return true;
+}
+
+auto export_pinned_package(const ProjectConfig& project, const RegistryPackageCandidate& candidate,
+    const PackageOptions& options, const fs::path& destination) -> bool {
+    const auto& metadata = candidate.metadata;
+    fs::path repo;
+    std::error_code ec;
+    if (!options.mirrors.empty()) {
+        repo = options.mirrors / metadata.name;
+    } else {
+        const auto declared = resolve_local_git_source(metadata.source, candidate.metadata_path);
+        if (fs::is_directory(fs::path { declared } / ".git", ec)) {
+            repo = declared;
+        } else {
+            repo = project.root / ".bspm" / "packages" / metadata.name / metadata.version / "source";
+            if (!options.offline && !materialize_package_source(project, metadata, candidate.metadata_path, repo)) {
+                return false;
+            }
+        }
+    }
+    if (!fs::exists(repo / ".git", ec)) {
+        std::println("Error: {}source unavailable for '{}'. Supply --source-dir with a Git checkout per package.",
+            options.offline ? "offline " : "", metadata.name);
+        return false;
+    }
+    return export_package_commit(repo, metadata, destination);
+}
+
+auto package_source_directory(const fs::path& inputs, std::string name) -> fs::path {
+    // A scoped package must never be exported inside a different package's source tree.
+    std::replace(name.begin(), name.end(), '/', '@');
+    return inputs / "src" / name;
+}
+
+auto stage_package_inputs(const ProjectConfig& project, const RegistryIndex& registry, const PackageSolution& solution,
+    const PackageOptions& options, const fs::path& stage) -> bool {
+    const auto inputs = stage / "inputs";
+    const auto copy = [&](const fs::path& file) {
+        const auto relative = file.lexically_normal().lexically_relative(registry.root);
+        if (relative.empty() || *relative.begin() == ".." || package_file_type(file) != fs::file_type::regular) {
+            return false;
+        }
+        const auto destination = inputs / "registry" / relative;
+        std::error_code ec;
+        fs::create_directories(destination.parent_path(), ec);
+        return !ec && fs::copy_file(file, destination, ec);
+    };
+    if (!copy(registry.root / "registry.bspm") || !copy(registry.root / "baseline.bspm")) {
+        return false;
+    }
+    for (const auto& candidate : solution.order) {
+        const auto& metadata = candidate.metadata;
+        if (!copy(candidate.metadata_path)
+            || (metadata.build_location == "registry" && !copy(candidate.metadata_path.parent_path() / metadata.build_manifest))
+            || !export_pinned_package(project, candidate, options, package_source_directory(inputs, metadata.name))) {
+            return false;
+        }
+    }
+    std::string digest;
+    return snapshot_fingerprint(inputs, digest)
+        && write_text_file_atomically(stage / "inputs.id", digest + "\n", "package fingerprint");
+}
+
+auto restore_package_inputs(const ProjectConfig& project, const RegistryIndex& registry,
+    const PackageSolution& solution, const PackageOptions& options) -> bool {
+    const auto& cache = project.package_cache;
+    std::error_code ec;
+    if (package_file_type(cache) != fs::file_type::not_found) {
+        return verify_package_snapshot(cache);
+    }
+    const auto root = fs::weakly_canonical(project.root, ec);
+    if (ec || fs::weakly_canonical(cache.parent_path(), ec) != root / ".bspm" / "v1" || ec) {
+        std::println("Error: package cache must stay inside '{}'", project.root.string());
+        return false;
+    }
+    auto stage = cache;
+    stage += ".tmp";
+    if (!fs::create_directories(stage, ec)) {
+        std::println("Error: cannot reserve package staging directory '{}'", stage.string());
+        return false;
+    }
+    if (stage_package_inputs(project, registry, solution, options, stage)) {
+        fs::rename(stage, cache, ec);
+        if (!ec) {
+            return true;
+        }
+    }
+    std::println("Error: failed to restore package inputs for '{}'", project.root.string());
+    fs::remove_all(stage, ec);
+    return false;
+}
+
+auto import_package_solution(ProjectConfig& project, const PackageSolution& solution) -> bool {
+    PackageTargetInterfaces interfaces;
+    for (const auto& candidate : solution.order) {
+        fs::path source_root;
+        auto& interface_info = interfaces[candidate.metadata.name];
+        if (!project.package_cache.empty()) {
+            source_root = package_source_directory(project.package_cache / "inputs", candidate.metadata.name);
+        } else if (!materialize_package_source(project, candidate.metadata, candidate.metadata_path, source_root)) {
+            return false;
+        }
+        if (!import_package_targets(project, candidate.metadata, source_root, candidate.metadata_path, interface_info)) {
+            return false;
+        }
+    }
+    return resolve_and_validate_project_dependencies(project, interfaces);
+}
+
+auto prepare_package_outputs(const ProjectConfig& project, const PackageOptions& options) -> bool;
+
+auto prepare_project_packages(ProjectConfig& project, PackageResolutionMode mode = PackageResolutionMode::UseLock,
+    std::string_view update_package = {}, const PackageOptions& options = {}) -> bool {
+    const auto lock_path = project.root / LockFileName;
+    DependenciesConfig dependencies;
+    LockConfig lock;
+    if (!load_package_inputs(project.root, dependencies, lock, mode)) {
+        return false;
+    }
+    if (options.locked && !lock.present) {
+        std::println("Error: --locked requires an existing bspm.lock");
+        return false;
+    }
+    if (project.implicit_single_target) {
+        for (auto& target : project.targets) {
+            for (const auto& requirement : dependencies.requirements) {
+                const auto dependency = "@" + requirement.name;
+                if (std::ranges::find(target.dependencies, dependency) == target.dependencies.end()) {
+                    target.dependencies.push_back(dependency);
+                }
+            }
+        }
+    }
+
+    const bool verify_empty_lock = mode == PackageResolutionMode::UseLock && lock.present && lock.packages.empty();
+    if (dependencies.requirements.empty() && !verify_empty_lock) {
+        if (mode == PackageResolutionMode::UpdatePackage) {
+            std::println("Error: '{}' is not a direct requirement in bspm.manifest", update_package);
+            return false;
+        }
+        if (mode == PackageResolutionMode::UseLock && lock.present) {
+            std::println("Error: bspm.lock contains packages, but the project has no requirements");
+            return false;
+        }
+        if (!resolve_and_validate_project_dependencies(project, {})) {
+            return false;
+        }
+        if (lock.present && mode != PackageResolutionMode::UseLock) {
+            if (!lock_is_unchanged(lock_path, lock)) {
+                std::println("Error: bspm.lock changed while resolving");
+                return false;
+            }
+            std::error_code remove_ec;
+            fs::remove(lock_path, remove_ec);
+            if (remove_ec) {
+                std::println("Error: couldn't remove obsolete lockfile '{}': {}", lock_path.string(), remove_ec.message());
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const bool pinned = mode == PackageResolutionMode::UseLock && lock.present;
+    const auto cache = pinned ? package_cache_path(project, lock.entries, lock.layout) : fs::path {};
+    const auto configured = dependencies.registry.empty() ? fs::path {} : project.root / dependencies.registry;
+    std::error_code ec;
+    const bool local = !configured.empty() && fs::is_directory(configured, ec);
+    const bool snapshot = pinned && options.registry.empty() && !local && fs::exists(cache, ec)
+        && (options.offline || lock.registry_revision.empty());
+    RegistryIndex registry;
+    std::string revision;
+    if (snapshot) {
+        if (!verify_package_snapshot(cache) || !load_registry_index(cache / "inputs" / "registry", registry)) {
+            std::println("Error: missing verified installation. Run 'bspm install' for this project first.");
+            return false;
+        }
+        revision = lock.registry_revision;
+    } else if (!options.registry.empty() || options.offline || local || (pinned && lock.registry_revision.empty())) {
+        auto path = options.registry.empty() ? configured : options.registry;
+        if (options.registry.empty() && !local) {
+            path = project.root / ".bspm" / "registry";
+            if (!pinned || lock.registry_revision.empty() || !fs::is_directory(path, ec)) {
+                std::println("Error: no local registry available. Supply --registry or a pinned offline cache.");
+                return false;
+            }
+        }
+        if (!load_registry_index(path, registry)) {
+            return false;
+        }
+        if ((!pinned || !lock.registry_revision.empty()) && package_file_type(registry.root / ".git") != fs::file_type::not_found
+            && !git_repository_revision(registry.root, revision)) {
+            std::println("Error: cannot identify registry revision");
+            return false;
+        }
+        if ((pinned || mode == PackageResolutionMode::ReconcileLock) && !lock.registry_revision.empty()
+            && !git_revisions_equal(revision, lock.registry_revision)) {
+            std::println("Error: bspm.lock requires registry revision {}", lock.registry_revision);
+            return false;
+        }
+        if (lock.layout == LockLayout::GitV1 && revision.empty()) {
+            std::println("Error: a Git format 1 lock requires a Git registry");
+            return false;
+        }
+    } else {
+        std::string registry_source;
+        const auto pin = pinned || mode == PackageResolutionMode::ReconcileLock
+            ? std::string_view { lock.registry_revision } : std::string_view {};
+        if (!materialize_registry(project, dependencies.registry, pin, registry.root, registry_source, revision, registry.name)
+            || !parse_registry_baseline(registry.root, registry.baseline)) {
+            return false;
+        }
+    }
+
+    PackageSolution solution;
+    if (!resolve_package_graph(registry, dependencies, lock, mode, update_package, solution)
+        || (pinned && !verify_lock_entries(dependencies, registry, revision, solution, lock))
+        || (!snapshot && !check_registry_tree(registry, revision, solution))) {
+        return false;
+    }
+    LockEntries entries;
+    if (!pinned && !make_lock_entries(dependencies, registry, revision, solution, lock.layout, entries)) {
+        return false;
+    }
+    project.package_cache = pinned ? cache : package_cache_path(project, entries, lock.layout);
+    if (!snapshot && !restore_package_inputs(project, registry, solution, options)) {
+        return false;
+    }
+    if (!import_package_solution(project, solution)) {
+        return false;
+    }
+    if (options.prebuild && !prepare_package_outputs(project, options)) {
+        return false;
+    }
+    return pinned || write_lock_config(lock_path, lock, entries);
 }
 
 auto build_option_views(const std::vector<std::string>& options) -> std::vector<std::string_view> {
@@ -5882,7 +6672,6 @@ auto build_option_views(const std::vector<std::string>& options) -> std::vector<
 
 auto create_target_context(const ProjectConfig& project, const TargetConfig& target,
     std::span<const std::string_view> cli_options, Context& context) -> bool {
-    static_cast<void>(project);
 #if defined(_WIN32) || defined(_WIN64)
     context.output_name = "a.exe";
 #else
@@ -5901,6 +6690,16 @@ auto create_target_context(const ProjectConfig& project, const TargetConfig& tar
     }
 
     finalize_build_context(context);
+    if (target.package && !project.package_cache.empty()) {
+        PackageFingerprint id;
+        id.add(target.name);
+        context.package_output = project.package_cache / "out" / package_profile(context) / id.key();
+        const fs::path output = fs::path { context.output_name }.lexically_normal();
+        if (output.has_root_path() || output.empty() || *output.begin() == "..") {
+            std::println("Error: package '{}' output must stay in its build directory", target.name);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -5909,10 +6708,10 @@ auto collect_built_target_artifacts(const Context& context) -> BuiltTargetArtifa
     artifacts.compiler = context.compiler;
     artifacts.debug = context.debug;
     artifacts.target = context.target;
-    artifacts.build_dir = context.build_dir;
     artifacts.output_path = context.build_dir / context.output_name;
     artifacts.import_sys_headers = context.import_sys_headers;
     artifacts.import_std_modules = context.import_std_modules;
+    artifacts.public_flags = context.public_flags;
     artifacts.public_include_dirs = context.dependency_public_include_dirs;
 
     for (const auto& include_dir : context.public_include_dirs) {
@@ -5934,13 +6733,7 @@ auto collect_built_target_artifacts(const Context& context) -> BuiltTargetArtifa
 }
 
 auto shared_link_input_path(const BuiltTargetArtifacts& artifacts) -> fs::path {
-#if defined(_WIN32) || defined(_WIN64)
-    if (artifacts.compiler == Compiler::MSVC || artifacts.compiler == Compiler::Clang) {
-        return artifacts.build_dir
-            / shared_import_library_name(artifacts.output_path.filename().string(), artifacts.compiler);
-    }
-#endif
-    return artifacts.output_path;
+    return shared_import_library_name(artifacts.output_path, artifacts.compiler);
 }
 
 auto append_unique_path(std::vector<fs::path>& paths, const fs::path& path) -> void {
@@ -5969,13 +6762,19 @@ auto merge_dependency_artifacts(Context& context, const BuiltTargetArtifacts& ar
     context.dependency_import_std_modules.insert(std::end(context.dependency_import_std_modules),
         std::begin(artifacts.import_std_modules), std::end(artifacts.import_std_modules));
 
+    auto inherit = [](auto& flags, const auto& requirements) {
+        for (const auto& flag : requirements) {
+            if (std::find(flags.begin(), flags.end(), flag) == flags.end()) {
+                flags.push_back(flag);
+            }
+        }
+    };
+    inherit(context.public_flags.compile, artifacts.public_flags.compile);
+    inherit(context.public_flags.link, artifacts.public_flags.link);
+
     for (const auto& include_dir : artifacts.public_include_dirs) {
         append_unique_path(context.include_dirs, include_dir);
         append_unique_path(context.dependency_public_include_dirs, include_dir);
-    }
-
-    if (context.compiler == Compiler::GCC && !artifacts.module_artifacts.empty()) {
-        append_unique_path(context.dependency_gcc_cache_dirs, artifacts.build_dir / "gcm.cache");
     }
 
     if (artifacts.target == Target::Lib) {
@@ -5990,40 +6789,36 @@ auto merge_dependency_artifacts(Context& context, const BuiltTargetArtifacts& ar
 
 auto collect_target_dependency_artifacts(const ProjectConfig& project, const TargetConfig& target,
     const std::unordered_map<std::string, BuiltTargetArtifacts>& built_artifacts, Context& context) -> bool {
-    std::unordered_set<std::string> visited_targets;
-
-    std::function<bool(const TargetConfig&)> visit = [&](const TargetConfig& dependency) {
-        if (!visited_targets.insert(dependency.name).second) {
-            return true;
-        }
-
-        auto artifacts = built_artifacts.find(dependency.name);
-        if (artifacts == std::end(built_artifacts)) {
-            std::println("Error: dependency target '{}' has not been built yet", dependency.name);
-            return false;
-        }
-
-        if (!merge_dependency_artifacts(context, artifacts->second)) {
-            return false;
-        }
-
-        for (const auto& nested_dependency_name : dependency.dependencies) {
-            const auto* nested_dependency = find_target(project, nested_dependency_name);
-            if (!nested_dependency || !visit(*nested_dependency)) {
+    // Reverse postorder puts every archive before its providers, including shared providers
+    // in a diamond. Visit siblings backwards to preserve the declared order where possible.
+    std::unordered_set<std::string> visited;
+    std::vector<const BuiltTargetArtifacts*> order;
+    std::function<bool(const TargetConfig&)> visit = [&](const TargetConfig& consumer) {
+        for (auto it = consumer.dependencies.rbegin(); it != consumer.dependencies.rend(); ++it) {
+            if (!visited.insert(*it).second) {
+                continue;
+            }
+            const auto* dependency = find_target(project, *it);
+            const auto artifacts = built_artifacts.find(*it);
+            if (!dependency || artifacts == built_artifacts.end()) {
+                std::println("Error: dependency target '{}' has not been built yet", *it);
                 return false;
             }
+            if (!visit(*dependency)) {
+                return false;
+            }
+            order.push_back(&artifacts->second);
         }
-
         return true;
     };
-
-    for (const auto& dependency_name : target.dependencies) {
-        const auto* dependency = find_target(project, dependency_name);
-        if (!dependency || !visit(*dependency)) {
+    if (!visit(target)) {
+        return false;
+    }
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        if (!merge_dependency_artifacts(context, **it)) {
             return false;
         }
     }
-
     return true;
 }
 
@@ -6068,34 +6863,189 @@ auto collect_project_build_order(const ProjectConfig& project, std::span<const s
     return true;
 }
 
+using TargetArtifacts = std::unordered_map<std::string, BuiltTargetArtifacts>;
+
+struct TargetOrder {
+    std::vector<const TargetConfig*> targets;
+    std::vector<std::string_view> roots;
+    std::vector<std::string_view> package_options;
+    std::size_t jobs { 1 };
+
+    auto options_for(const TargetConfig& target, std::span<const std::string_view> cli_options) const
+        -> std::span<const std::string_view> {
+        return target.package && !package_options.empty() ? std::span { package_options } : cli_options;
+    }
+};
+
+auto execute_target_order(const ProjectConfig& project, const TargetOrder& order,
+    std::span<const std::string_view> cli_options, TargetArtifacts& built, bool plan_only = false, bool rebuild = false) -> bool {
+    for (const auto* target : order.targets) {
+        Context context;
+        if (!create_target_context(project, *target, order.options_for(*target, cli_options), context)
+            || !collect_target_dependency_artifacts(project, *target, built, context)) {
+            return false;
+        }
+        const auto path = project.root / target->path;
+        if (target->package && !order.package_options.empty()) {
+            context.jobs = order.jobs;
+        }
+        if (plan_only) {
+            if (!prepare_build_plan(context, path)) {
+                return false;
+            }
+        } else if (!build_command(context, path, rebuild)) {
+            return false;
+        }
+        built[target->name] = collect_built_target_artifacts(context);
+    }
+    return true;
+}
+
+auto package_receipt(const TargetArtifacts& artifacts, std::string& receipt) -> bool {
+    std::vector<fs::path> outputs;
+    for (const auto& [name, target] : artifacts) {
+        static_cast<void>(name);
+        outputs.push_back(target.output_path);
+        if (target.target == Target::Shared) {
+            append_unique_path(outputs, shared_link_input_path(target));
+        }
+        for (const auto& [module_name, path] : target.module_artifacts) {
+            static_cast<void>(module_name);
+            outputs.push_back(path);
+        }
+    }
+    std::sort(outputs.begin(), outputs.end());
+    PackageFingerprint fingerprint;
+    for (const auto& output : outputs) {
+        fingerprint.add(output.generic_string());
+        if (!fingerprint.file(output)) {
+            return false;
+        }
+    }
+    receipt = "format 1\noutputs " + fingerprint.key() + "\n";
+    return true;
+}
+
+auto prepare_package_outputs(const ProjectConfig& project, const PackageOptions& options) -> bool {
+    Context profile;
+    if (!apply_build_options(profile, options.profile, "command line")) {
+        return false;
+    }
+    const auto folder = project.package_cache / "out" / package_profile(profile);
+    const auto path = folder / "installed.bspm";
+    bool present = false;
+    std::string saved, receipt;
+    if (!read_text_file_if_present(path, present, saved)) {
+        return false;
+    }
+    if (!present && !options.prebuild) {
+        return true;
+    }
+
+    TargetOrder order;
+    for (const auto& target : project.targets) {
+        if (!target.package) {
+            for (const auto& dependency : target.dependencies) {
+                const auto* provider = find_target(project, dependency);
+                if (provider && provider->package) {
+                    order.roots.push_back(provider->name);
+                }
+            }
+        }
+    }
+    if (!collect_project_build_order(project, order.roots, order.targets)) {
+        return false;
+    }
+    TargetArtifacts artifacts;
+    if (present && execute_target_order(project, order, options.profile, artifacts, true)
+        && package_receipt(artifacts, receipt) && receipt == saved) {
+        if (options.prebuild) {
+            std::println("Using installed packages in '{}'", folder.string());
+        }
+        return true;
+    }
+    if (!options.prebuild) {
+        std::println("Error: damaged package installation for profile '{}'. Run 'bspm install --prebuild' with matching options.",
+            package_profile(profile));
+        return false;
+    }
+    artifacts.clear();
+    // Rebuild damaged outputs even when their timestamps look current.
+    if (!execute_target_order(project, order, options.profile, artifacts, false, present)
+        || !package_receipt(artifacts, receipt)) {
+        std::println("Error: package prebuild failed for '{}'", folder.string());
+        return false;
+    }
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    return !ec && write_text_file_atomically(path, receipt, "package receipt");
+}
+
+auto plan_project(ProjectConfig& project, std::span<const std::string_view> requested_targets,
+    std::span<const std::string_view> cli_options, std::vector<TargetOrder>& orders) -> bool {
+    PackageOptions options;
+    options.locked = std::ranges::find(cli_options, LockedOptTag) != cli_options.end();
+    options.offline = std::ranges::find(cli_options, OfflineOptTag) != cli_options.end();
+    if (!prepare_project_packages(project, PackageResolutionMode::UseLock, {}, options)) {
+        return false;
+    }
+    if (project.package_cache.empty()) {
+        return collect_project_build_order(project, requested_targets, orders.emplace_back().targets);
+    }
+
+    // Only the effective compiler and mode select package artifacts. Application
+    // flags, source filters, target types and output names stay with local targets.
+    for (const auto name : requested_targets) {
+        const auto* target = find_target(project, name);
+        Context consumer;
+        if (!target) {
+            std::println("Error: unknown target '{}'", name);
+            return false;
+        }
+        if (!create_target_context(project, *target, cli_options, consumer)) {
+            return false;
+        }
+        options.profile = { CompilerOptTag, compiler_build_name(consumer), consumer.debug ? DebugOptTag : ReleaseOptTag };
+        auto group = std::ranges::find(orders, options.profile, &TargetOrder::package_options);
+        if (group == orders.end()) {
+            orders.emplace_back().package_options = options.profile;
+            group = std::prev(orders.end());
+            group->jobs = consumer.jobs;
+        }
+        group->roots.push_back(name);
+    }
+    for (auto& order : orders) {
+        if (!collect_project_build_order(project, order.roots, order.targets)) {
+            return false;
+        }
+        if (std::ranges::any_of(order.targets, &TargetConfig::package)) {
+            options.profile = order.package_options;
+            if (!prepare_package_outputs(project, options)) {
+                return false;
+            }
+        }
+        for (const auto flag : { DryRunOptTag, VerboseOptTag, ExplainOptTag }) {
+            if (std::ranges::find(cli_options, flag) != cli_options.end()) {
+                order.package_options.push_back(flag);
+            }
+        }
+    }
+    return true;
+}
+
 auto build_project(const ProjectConfig& source_project, std::span<const std::string_view> requested_targets,
     std::span<const std::string_view> cli_options) -> bool {
     ProjectConfig project = source_project;
-    if (!prepare_project_packages(project)) {
+    std::vector<TargetOrder> orders;
+    if (!plan_project(project, requested_targets, cli_options, orders)) {
         return false;
     }
-
-    std::vector<const TargetConfig*> build_order;
-    if (!collect_project_build_order(project, requested_targets, build_order)) {
-        return false;
+    for (const auto& order : orders) {
+        TargetArtifacts built;
+        if (!execute_target_order(project, order, cli_options, built)) {
+            return false;
+        }
     }
-
-    std::unordered_map<std::string, BuiltTargetArtifacts> built_artifacts;
-
-    for (const auto* target : build_order) {
-        Context target_context;
-        if (!create_target_context(project, *target, cli_options, target_context)) {
-            return false;
-        }
-        if (!collect_target_dependency_artifacts(project, *target, built_artifacts, target_context)) {
-            return false;
-        }
-        if (!build_command(target_context, project.root / target->path)) {
-            return false;
-        }
-        built_artifacts[target->name] = collect_built_target_artifacts(target_context);
-    }
-
     return true;
 }
 
@@ -6111,42 +7061,39 @@ auto graph_command(Context& context, fs::path dir, std::string_view target_name 
 auto graph_project(const ProjectConfig& source_project, std::span<const std::string_view> requested_targets,
     std::span<const std::string_view> cli_options) -> bool {
     ProjectConfig project = source_project;
-    if (!prepare_project_packages(project)) {
-        return false;
-    }
-
-    std::vector<const TargetConfig*> build_order;
-    if (!collect_project_build_order(project, requested_targets, build_order)) {
+    std::vector<TargetOrder> orders;
+    if (!plan_project(project, requested_targets, cli_options, orders)) {
         return false;
     }
 
     std::println("project: {}", project.name.empty() ? project.root.filename().string() : project.name);
     std::println("root: {}", project.root.string());
-    std::print("target order:");
-    for (const auto* target : build_order) {
-        std::print(" {}", target->name);
-    }
-    std::println("");
-
-    for (const auto* target : build_order) {
-        Context target_context;
-        if (!create_target_context(project, *target, cli_options, target_context)) {
-            return false;
+    for (const auto& order : orders) {
+        std::print("target order:");
+        for (const auto* target : order.targets) {
+            std::print(" {}", target->name);
         }
+        std::println("");
 
-        if (!target->dependencies.empty()) {
-            std::print("depends({}):", target->name);
-            for (const auto& dependency : target->dependencies) {
-                std::print(" {}", dependency);
+        for (const auto* target : order.targets) {
+            Context target_context;
+            if (!create_target_context(project, *target, order.options_for(*target, cli_options), target_context)) {
+                return false;
             }
-            std::println("");
-        }
 
-        if (!graph_command(target_context, project.root / target->path, target->name)) {
-            return false;
+            if (!target->dependencies.empty()) {
+                std::print("depends({}):", target->name);
+                for (const auto& dependency : target->dependencies) {
+                    std::print(" {}", dependency);
+                }
+                std::println("");
+            }
+
+            if (!graph_command(target_context, project.root / target->path, target->name)) {
+                return false;
+            }
         }
     }
-
     return true;
 }
 
@@ -6171,32 +7118,29 @@ auto write_single_target_compile_commands(Context& context, fs::path dir) -> boo
 auto compile_commands_project(const ProjectConfig& source_project, std::span<const std::string_view> requested_targets,
     std::span<const std::string_view> cli_options) -> bool {
     ProjectConfig project = source_project;
-    if (!prepare_project_packages(project)) {
+    std::vector<TargetOrder> orders;
+    if (!plan_project(project, requested_targets, cli_options, orders)) {
         return false;
     }
 
-    std::vector<const TargetConfig*> build_order;
-    if (!collect_project_build_order(project, requested_targets, build_order)) {
-        return false;
-    }
-
-    std::unordered_map<std::string, BuiltTargetArtifacts> planned_artifacts;
     std::vector<CompileCommandEntry> entries;
 
-    for (const auto* target : build_order) {
-        Context target_context;
-        if (!create_target_context(project, *target, cli_options, target_context)) {
-            return false;
+    for (const auto& order : orders) {
+        TargetArtifacts planned_artifacts;
+        for (const auto* target : order.targets) {
+            Context target_context;
+            if (!create_target_context(project, *target, order.options_for(*target, cli_options), target_context)) {
+                return false;
+            }
+            if (!collect_target_dependency_artifacts(project, *target, planned_artifacts, target_context)) {
+                return false;
+            }
+            if (!compile_commands_command(target_context, project.root / target->path, entries)) {
+                return false;
+            }
+            planned_artifacts[target->name] = collect_built_target_artifacts(target_context);
         }
-        if (!collect_target_dependency_artifacts(project, *target, planned_artifacts, target_context)) {
-            return false;
-        }
-        if (!compile_commands_command(target_context, project.root / target->path, entries)) {
-            return false;
-        }
-        planned_artifacts[target->name] = collect_built_target_artifacts(target_context);
     }
-
     return write_compile_commands(project.root / "compile_commands.json", entries);
 }
 
@@ -6279,10 +7223,13 @@ auto create_implicit_project(const fs::path& root, ProjectConfig& project) -> bo
     return true;
 }
 
-auto dependency_manifest_present(const fs::path& root) -> bool {
-    std::error_code ec;
-    return fs::is_regular_file(fs::absolute(root) / DependenciesFileName, ec)
-        || fs::is_regular_file(fs::absolute(root) / ".dependencies", ec);
+auto package_inputs_present(const fs::path& root) -> bool {
+    for (const auto name : { RetiredDepsFileName, ManifestFileName, LegacyDependenciesFileName, LockFileName }) {
+        if (package_file_type(root / name) != fs::file_type::not_found) {
+            return true;
+        }
+    }
+    return false;
 }
 
 auto project_target_names(const ProjectConfig& project) -> std::vector<std::string_view> {
@@ -6300,31 +7247,6 @@ auto has_project_target(const ProjectConfig& project, std::string_view name) -> 
 
 auto contains_option(std::span<const std::string_view> options, std::string_view option) -> bool {
     return std::find(std::begin(options), std::end(options), option) != std::end(options);
-}
-
-auto read_text_file_if_present(const fs::path& path, bool& present, std::string& contents) -> bool {
-    std::error_code ec;
-    present = fs::exists(path, ec);
-    if (ec) {
-        std::println("Error: couldn't inspect '{}': {}", path.string(), ec.message());
-        return false;
-    }
-    if (!present) {
-        contents.clear();
-        return true;
-    }
-    if (!fs::is_regular_file(path, ec)) {
-        std::println("Error: '{}' is not a regular file", path.string());
-        return false;
-    }
-
-    std::ifstream file { path, std::ios::binary };
-    if (!file) {
-        std::println("Error: failed to open '{}'", path.string());
-        return false;
-    }
-    contents.assign(std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {});
-    return true;
 }
 
 auto restore_dependency_manifest(const fs::path& path, bool was_present, std::string_view contents) -> bool {
@@ -6367,7 +7289,7 @@ auto remove_dependency_requirement(std::string_view contents, std::string_view p
                 logical_line.append(physical_line.substr(0, continuation));
                 logical_line.push_back(' ');
                 if (cursor >= contents.size()) {
-                    std::println("Error: bspm.deps line {} ends with a continuation", logical_line_number);
+                    std::println("Error: bspm.manifest line {} ends with a continuation", logical_line_number);
                     return false;
                 }
             } else {
@@ -6391,15 +7313,14 @@ auto remove_dependency_requirement(std::string_view contents, std::string_view p
 }
 
 auto add_project_dependency(ProjectConfig& project, std::string_view package, std::string_view version) -> bool {
-    const auto path = project.root / DependenciesFileName;
-    std::error_code ec;
-    if (!fs::exists(path, ec) && fs::is_regular_file(project.root / ".dependencies", ec)) {
-        std::println("Error: legacy .dependencies found; rename it to bspm.deps");
+    const auto path = project.root / ManifestFileName;
+    DependenciesConfig dependencies;
+    LockConfig lock;
+    if (!load_package_inputs(project.root, dependencies, lock)) {
         return false;
     }
-
-    DependenciesConfig dependencies;
-    if (!parse_dependencies_config(path, dependencies)) {
+    if (package == dependencies.name || (dependencies.name.empty() && package == default_package_name(project.root))) {
+        std::println("Error: bspm.manifest package '{}' cannot depend on itself", package);
         return false;
     }
     if (std::any_of(dependencies.requirements.begin(), dependencies.requirements.end(),
@@ -6413,7 +7334,7 @@ auto add_project_dependency(ProjectConfig& project, std::string_view package, st
     if (!read_text_file_if_present(path, manifest_was_present, original_contents)) {
         return false;
     }
-    std::string updated_contents = original_contents;
+    std::string updated_contents = manifest_was_present ? original_contents : default_manifest(project.root);
     const std::string_view newline = original_contents.find("\r\n") != std::string::npos ? "\r\n" : "\n";
     if (!updated_contents.empty() && updated_contents.back() != '\n') {
         updated_contents += newline;
@@ -6433,21 +7354,16 @@ auto add_project_dependency(ProjectConfig& project, std::string_view package, st
         return true;
     }
     if (!restore_dependency_manifest(path, manifest_was_present, original_contents)) {
-        std::println("Error: dependency resolution failed and bspm.deps could not be restored");
+        std::println("Error: dependency resolution failed and bspm.manifest could not be restored");
     }
     return false;
 }
 
 auto remove_project_dependency(ProjectConfig& project, std::string_view package) -> bool {
-    const auto path = project.root / DependenciesFileName;
-    std::error_code ec;
-    if (!fs::exists(path, ec) && fs::is_regular_file(project.root / ".dependencies", ec)) {
-        std::println("Error: legacy .dependencies found; rename it to bspm.deps");
-        return false;
-    }
-
+    const auto path = project.root / ManifestFileName;
     DependenciesConfig dependencies;
-    if (!parse_dependencies_config(path, dependencies)) {
+    LockConfig lock;
+    if (!load_package_inputs(project.root, dependencies, lock)) {
         return false;
     }
     if (std::none_of(dependencies.requirements.begin(), dependencies.requirements.end(),
@@ -6467,7 +7383,7 @@ auto remove_project_dependency(ProjectConfig& project, std::string_view package)
         return false;
     }
     if (!removed) {
-        std::println("Error: couldn't locate package '{}' in bspm.deps", package);
+        std::println("Error: couldn't locate package '{}' in bspm.manifest", package);
         return false;
     }
 
@@ -6478,12 +7394,13 @@ auto remove_project_dependency(ProjectConfig& project, std::string_view package)
         return true;
     }
     if (!restore_dependency_manifest(path, manifest_was_present, original_contents)) {
-        std::println("Error: dependency resolution failed and bspm.deps could not be restored");
+        std::println("Error: dependency resolution failed and bspm.manifest could not be restored");
     }
     return false;
 }
 
 struct DependencyCommandConfiguration {
+    PackageOptions packages;
     fs::path project_root { fs::current_path() };
     std::string package;
     std::string version;
@@ -6499,8 +7416,48 @@ auto parse_dependency_command_configuration(
     bool saw_project_root = false;
     for (int index = 2; index < argc; ++index) {
         const std::string_view argument { argv[index] };
+        if (command == InstallTag) {
+            auto& packages = configuration.packages;
+            if (argument == LockedOptTag || argument == OfflineOptTag || argument == "--prebuild") {
+                auto& flag = argument == LockedOptTag ? packages.locked
+                    : argument == OfflineOptTag ? packages.offline : packages.prebuild;
+                if (flag) {
+                    std::println("Error: duplicate install option '{}'", argument);
+                    return false;
+                }
+                flag = true;
+                continue;
+            }
+            if (argument == "--registry" || argument == "--source-dir" || argument == CompilerOptTag) {
+                if (index + 1 == argc || !*argv[index + 1] || is_option_argument(argv[index + 1])) {
+                    std::println("Error: expected value after '{}'", argument);
+                    return false;
+                }
+                const std::string_view value { argv[++index] };
+                if (argument == CompilerOptTag) {
+                    packages.profile.insert(packages.profile.end(), { argument, value });
+                } else {
+                    auto& path = argument == "--registry" ? packages.registry : packages.mirrors;
+                    if (!path.empty()) {
+                        std::println("Error: duplicate option '{}'", argument);
+                        return false;
+                    }
+                    path = fs::absolute(value).lexically_normal();
+                }
+                continue;
+            }
+            if (argument == DebugOptTag || argument == ReleaseOptTag || argument == VerboseOptTag) {
+                packages.profile.push_back(argument);
+                continue;
+            }
+            if (!is_option_argument(argument) && !argument.empty() && !saw_project_root) {
+                configuration.project_root = argument;
+                saw_project_root = true;
+                continue;
+            }
+        }
         if (argument == ChangeDirectoryOptTag) {
-            if (saw_project_root || index + 1 >= argc) {
+            if (saw_project_root || index + 1 >= argc || is_option_argument(argv[index + 1]) || !*argv[index + 1]) {
                 std::println("Error: {} expects one '-C <project-dir>' option", command);
                 return false;
             }
@@ -6553,6 +7510,7 @@ auto load_dependency_project(const fs::path& root, ProjectConfig& project) -> bo
 }
 
 struct RegistryInspection {
+    std::string name;
     DependenciesConfig dependencies;
     LockConfig lock;
     fs::path root;
@@ -6562,19 +7520,11 @@ struct RegistryInspection {
 };
 
 auto load_registry_inspection(const ProjectConfig& project, RegistryInspection& inspection) -> bool {
-    const auto dependencies_path = project.root / DependenciesFileName;
-    std::error_code ec;
-    if (!fs::exists(dependencies_path, ec)
-        && fs::is_regular_file(project.root / ".dependencies", ec)) {
-        std::println("Error: legacy .dependencies found; rename it to bspm.deps");
-        return false;
-    }
-    if (!parse_dependencies_config(dependencies_path, inspection.dependencies)
-        || !parse_lock_config(project.root / LockFileName, inspection.lock)) {
+    if (!load_package_inputs(project.root, inspection.dependencies, inspection.lock)) {
         return false;
     }
     if (!materialize_registry(project, inspection.dependencies.registry, {}, inspection.root, inspection.source,
-            inspection.revision)) {
+            inspection.revision, inspection.name)) {
         return false;
     }
     return parse_registry_baseline(inspection.root, inspection.baseline);
@@ -6761,12 +7711,11 @@ struct OutdatedPackageRow {
 auto outdated_packages_command(ProjectConfig project) -> bool {
     DependenciesConfig dependencies;
     LockConfig lock;
-    if (!parse_dependencies_config(project.root / DependenciesFileName, dependencies)
-        || !parse_lock_config(project.root / LockFileName, lock)) {
+    if (!load_package_inputs(project.root, dependencies, lock)) {
         return false;
     }
     if (dependencies.requirements.empty()) {
-        std::println("No dependencies are declared in bspm.deps.");
+        std::println("No dependencies are declared in bspm.manifest.");
         return true;
     }
     if (!lock.present) {
@@ -6774,16 +7723,20 @@ auto outdated_packages_command(ProjectConfig project) -> bool {
         return false;
     }
 
-    PackageResolutionSnapshot snapshot;
-    if (!prepare_project_packages(project, PackageResolutionMode::UpdateAll, {}, &snapshot)) {
+    RegistryIndex registry;
+    std::string source, revision;
+    PackageSolution snapshot;
+    if (!materialize_registry(project, dependencies.registry, {}, registry.root, source, revision, registry.name)
+        || !parse_registry_baseline(registry.root, registry.baseline)
+        || !resolve_package_graph(registry, dependencies, lock, PackageResolutionMode::UpdateAll, {}, snapshot)) {
         return false;
     }
 
     std::unordered_map<std::string, std::string> direct_constraints;
     for (const auto& requirement : dependencies.requirements) {
         if (requirement.version.empty()) {
-            const auto baseline = snapshot.baseline.find(requirement.name);
-            direct_constraints[requirement.name] = baseline == snapshot.baseline.end()
+            const auto baseline = registry.baseline.find(requirement.name);
+            direct_constraints[requirement.name] = baseline == registry.baseline.end()
                 ? "baseline"
                 : "baseline (" + baseline->second + ")";
         } else {
@@ -6813,7 +7766,7 @@ auto outdated_packages_command(ProjectConfig project) -> bool {
             = compatible_package == snapshot.packages.end() ? "-" : compatible_package->second.reference;
 
         std::vector<RegistryPackageCandidate> candidates;
-        if (!load_registry_package_candidates(snapshot.registry_root, name, candidates)) {
+        if (!load_registry_package_candidates(registry.root, name, candidates)) {
             return false;
         }
         const auto* latest_candidate = latest_registry_candidate(candidates);
@@ -6845,12 +7798,6 @@ auto outdated_packages_command(ProjectConfig project) -> bool {
     return true;
 }
 
-struct PackageValidationRegistry {
-    fs::path root;
-    std::unordered_map<std::string, std::string> baseline;
-    std::unordered_map<std::string, std::vector<RegistryPackageCandidate>> candidates;
-};
-
 struct ValidationTemporaryRoot {
     fs::path path;
 
@@ -6859,9 +7806,29 @@ struct ValidationTemporaryRoot {
     ValidationTemporaryRoot() = default;
 
     ~ValidationTemporaryRoot() {
-        if (!path.empty()) {
-            std::error_code ec;
+        if (path.empty()) {
+            return;
+        }
+        std::error_code ec;
+        fs::remove_all(path, ec);
+#if defined(_WIN32)
+        // Some Windows standard libraries stop at Git's read-only pack files.
+        // Retry only inside our own scratch tree and skip redirected entries.
+        if (ec) {
+            for (fs::recursive_directory_iterator it { path, ec }, end; !ec && it != end; it.increment(ec)) {
+                const auto attributes = GetFileAttributesW(it->path().c_str());
+                if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                    it.disable_recursion_pending();
+                } else if ((attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)
+                    && fs::hard_link_count(it->path(), ec) == 1) {
+                    SetFileAttributesW(it->path().c_str(), attributes & ~FILE_ATTRIBUTE_READONLY);
+                }
+            }
             fs::remove_all(path, ec);
+        }
+#endif
+        if (ec) {
+            std::println("Warning: cannot remove temporary directory '{}': {}", path.string(), ec.message());
         }
     }
 };
@@ -6889,42 +7856,6 @@ auto create_validation_temporary_root(ValidationTemporaryRoot& temporary) -> boo
     }
     std::println("Error: couldn't create a unique validation directory under '{}'", base.string());
     return false;
-}
-
-auto normalize_registry_root(const fs::path& argument, fs::path& root) -> bool {
-    root = fs::absolute(argument).lexically_normal();
-    std::error_code ec;
-    if (fs::is_regular_file(root, ec) && root.filename() == "registry.bspm") {
-        root = root.parent_path();
-    }
-    ec.clear();
-    if (!fs::is_directory(root, ec)) {
-        std::println("Error: '{}' is not a registry directory", root.string());
-        return false;
-    }
-    return true;
-}
-
-auto initialize_package_validation_registry(const fs::path& root, PackageValidationRegistry& registry) -> bool {
-    if (!normalize_registry_root(root, registry.root) || !validate_registry_config(registry.root)
-        || !parse_registry_baseline(registry.root, registry.baseline)) {
-        return false;
-    }
-    return true;
-}
-
-auto validation_candidates_for(PackageValidationRegistry& registry, std::string_view package)
-    -> std::vector<RegistryPackageCandidate>* {
-    auto cached = registry.candidates.find(std::string { package });
-    if (cached != registry.candidates.end()) {
-        return &cached->second;
-    }
-
-    std::vector<RegistryPackageCandidate> candidates;
-    if (!load_registry_package_candidates(registry.root, package, candidates)) {
-        return nullptr;
-    }
-    return &registry.candidates.emplace(std::string { package }, std::move(candidates)).first->second;
 }
 
 auto package_metadata_path_from_argument(const fs::path& argument, fs::path& metadata_path) -> bool {
@@ -6973,156 +7904,347 @@ auto validate_package_metadata_placement(const fs::path& registry_root, const fs
     return true;
 }
 
-auto resolve_validation_package_solution(PackageValidationRegistry& registry, const PackageRequirement& root,
-    PackageSolverState& solved_state) -> bool {
-    PackageResolutionFailure failure;
-    bool resolver_error = false;
-
-    std::function<bool(PackageSolverState, std::vector<PendingPackageRequirement>)> solve_packages
-        = [&](PackageSolverState state, std::vector<PendingPackageRequirement> pending) -> bool {
-        if (pending.empty()) {
-            solved_state = std::move(state);
-            return true;
+// Keep comments, spacing, the UTF-8 BOM and line endings of the existing baseline.
+auto prepare_baseline(const RegistryIndex& registry, const DependenciesConfig& manifest,
+    const fs::path& output) -> bool {
+    std::ifstream input { registry.root / "baseline.bspm", std::ios::binary };
+    std::ofstream file { output, std::ios::binary };
+    const auto pin = manifest.version + "#0";
+    bool replaced = false;
+    bool first = true;
+    bool newline = true;
+    std::string line;
+    std::string ending = "\n";
+    while (std::getline(input, line)) {
+        const auto offset = first && line.starts_with("\xEF\xBB\xBF") ? 3u : 0u;
+        first = false;
+        std::istringstream fields { line.substr(offset) };
+        std::string directive, name;
+        if (fields >> std::quoted(directive) >> std::quoted(name) && directive == "package" && name == manifest.name) {
+            fields >> std::ws;
+            if (!fields.good() || replaced) {
+                return false;
+            }
+            const auto pos = offset + static_cast<std::size_t>(fields.tellg());
+            const auto end = line.find_first_of(" \t\r\v\f", pos);
+            line.replace(pos, end - pos, pin);
+            replaced = true;
         }
+        file << line;
+        newline = !input.eof();
+        if (newline) {
+            ending = line.ends_with('\r') ? "\r\n" : "\n";
+            file << '\n';
+        }
+    }
+    if (!replaced) {
+        if (!newline) {
+            file << ending;
+        }
+        file << "package " << manifest.name << ' ' << pin << ending;
+    }
+    file.close();
+    return input.eof() && !input.bad() && file && replaced == registry.baseline.contains(manifest.name);
+}
 
-        auto current = std::move(pending.back());
-        pending.pop_back();
+auto prepare_publish_recipe(const fs::path& path, std::string& recipe) -> bool {
+    ProjectConfig author;
+    bool present = false;
+    if (package_file_type(path) != fs::file_type::regular || !parse_project_config(path, author)
+        || !read_text_file_if_present(path, present, recipe) || !present || author.default_target.empty()) {
+        std::println("Error: expected a build.bspm recipe with a default target at '{}'", path.string());
+        return false;
+    }
 
-        std::string constraint_text;
-        if (!package_constraint_text(current.requirement, registry.baseline, constraint_text)) {
-            PackageConstraintSource source { .constraint = {}, .path = current.path };
-            source.constraint.text = "<registry baseline>";
-            state.constraints[current.requirement.name].push_back(std::move(source));
-            record_package_resolution_failure(failure, current.requirement.name,
-                state.constraints[current.requirement.name], "no requested version or registry baseline");
+    return true;
+}
+
+auto validate_publish_inputs(const ProjectConfig& project, const TargetConfig& target, const fs::path& source) -> bool {
+    Context context;
+    if (!create_target_context(project, target, {}, context) || !target_is_library(context)
+        || !fs::is_directory(target.path)) {
+        std::println("Error: expected a library target in the pinned source tree for '{}'", target.name);
+        return false;
+    }
+    context.source_dir = target.path;
+    const auto inside = [&](const fs::path& path) {
+        return !path.has_root_path() && path_is_within_or_equal(fs::weakly_canonical(target.path / path), source);
+    };
+    for (const auto& path : context.include_dirs) {
+        if (!inside(path) || !fs::is_directory(target.path / path)) {
+            std::println("Error: missing or invalid include directory '{}' for '{}'", path.string(), target.name);
             return false;
         }
-
-        VersionConstraint constraint;
-        if (!parse_version_constraint(constraint_text, constraint)) {
-            PackageConstraintSource source { .constraint = {}, .path = current.path };
-            source.constraint.text = constraint_text;
-            state.constraints[current.requirement.name].push_back(std::move(source));
-            record_package_resolution_failure(failure, current.requirement.name,
-                state.constraints[current.requirement.name], "invalid semantic-version constraint");
+    }
+    for (const auto& path : context.source_filters) {
+        if (!inside(path) || !path_is_within_or_equal(target.path / path, target.path)
+            || (!fs::is_directory(target.path / path) && !is_source_file(path))) {
+            std::println("Error: invalid source path '{}' for '{}'", path.string(), target.name);
             return false;
         }
-        state.constraints[current.requirement.name].push_back({
-            .constraint = std::move(constraint),
-            .path = current.path,
-        });
-
-        auto* candidates = validation_candidates_for(registry, current.requirement.name);
-        if (!candidates) {
-            resolver_error = true;
+    }
+    std::vector<fs::directory_entry> entries;
+    if (!collect_source_entries(context, entries) || entries.empty()) {
+        std::println("Error: no usable sources for '{}' at the pinned commit", target.name);
+        return false;
+    }
+    std::unordered_set<std::string> objects;
+    for (const auto& entry : entries) {
+        if (!objects.insert(object_path(context, entry.path()).generic_string()).second) {
+            std::println("Error: duplicate object path for '{}'", entry.path().string());
             return false;
         }
-        const auto& constraints = state.constraints.at(current.requirement.name);
-        if (const auto selected = state.selections.find(current.requirement.name);
-            selected != state.selections.end()) {
-            if (selected->second < candidates->size()
-                && candidate_satisfies_constraints((*candidates)[selected->second], constraints)) {
-                return solve_packages(std::move(state), std::move(pending));
-            }
-            record_package_resolution_failure(failure, current.requirement.name, constraints,
-                "selected versions have incompatible requirements");
-            return false;
-        }
+    }
+    return true;
+}
 
-        for (std::size_t candidate_index = 0; candidate_index < candidates->size(); ++candidate_index) {
-            const auto& candidate = (*candidates)[candidate_index];
-            if (!candidate_satisfies_constraints(candidate, constraints)) {
-                continue;
-            }
-
-            auto branch = state;
-            branch.selections[current.requirement.name] = candidate_index;
-            auto branch_pending = pending;
-            auto dependency_path = current.path;
-            dependency_path.push_back(current.requirement.name);
-            for (auto dependency = candidate.metadata.requirements.rbegin();
-                dependency != candidate.metadata.requirements.rend(); ++dependency) {
-                branch_pending.push_back({
-                    .requirement = *dependency,
-                    .path = dependency_path,
-                });
-            }
-            if (solve_packages(std::move(branch), std::move(branch_pending))) {
-                return true;
-            }
-            if (resolver_error) {
+auto validate_publish_entry(const fs::path& stage, const fs::path& metadata_path, const fs::path& repo,
+    RegistryIndex& registry) -> bool {
+    PackageMetadata metadata;
+    if (!parse_package_metadata(metadata_path, metadata)
+        || !validate_package_metadata_placement(stage, metadata_path, metadata)) {
+        return false;
+    }
+    // Resolve the generated record itself, independent of the author's lockfile.
+    DependenciesConfig requests;
+    requests.name = metadata.name;
+    requests.requirements = metadata.requirements;
+    PackageSolution dependencies;
+    if (!resolve_package_graph(registry, requests, {}, PackageResolutionMode::UpdateAll, {}, dependencies)) {
+        return false;
+    }
+    PackageTargetInterfaces interfaces;
+    for (const auto& candidate : dependencies.order) {
+        const auto& dependency = candidate.metadata;
+        if (dependency.build_location == "registry") {
+            ProjectConfig recipe;
+            if (!read_package_interface(dependency, candidate.metadata_path.parent_path(), recipe, interfaces[dependency.name])) {
                 return false;
             }
         }
-
-        record_package_resolution_failure(failure, current.requirement.name, constraints,
-            candidates->empty() ? "package is not present in the registry"
-                                : "no available version satisfies all constraints");
+    }
+    const auto source = stage / "source";
+    const std::vector<std::string> check { "-c", "protocol.allow=never", "-C", path_arg(repo),
+        "cat-file", "-e", metadata.source_revision + "^{commit}" };
+    if (!fs::exists(repo / ".git") || !run_git(check) || !export_package_commit(repo, metadata, source)) {
+        std::println("Error: cannot read pinned commit {} from '{}'", metadata.source_revision, repo.string());
         return false;
-    };
+    }
 
-    std::vector<PendingPackageRequirement> pending {
-        { .requirement = root, .path = { "package " + root.name } }
-    };
-    if (solve_packages({}, std::move(pending))) {
-        return true;
+    // Use the same recipe importer as install. Publishing stays local, so
+    // dependency source checkouts are left to package and registry validate.
+    ProjectConfig project;
+    project.package_cache = stage;
+    PackageTargetInterface published;
+    std::string fingerprint;
+    if (!snapshot_fingerprint(source, fingerprint)
+        || !import_package_targets(project, metadata, source, metadata_path, published)
+        || published.default_target.empty()) {
+        return false;
     }
-    if (!resolver_error) {
-        std::println("Error: {}", failure.message);
+    for (auto& target : project.targets) {
+        if (!validate_publish_inputs(project, target, source)) {
+            return false;
+        }
+        for (const auto& edge : target.dependencies) {
+            if (find_target(project, edge)) {
+                continue;
+            }
+            const auto name = edge.starts_with('@') ? edge.substr(1) : edge.substr(0, edge.find("::"));
+            if (!dependencies.packages.contains(name)
+                || std::ranges::none_of(metadata.requirements, [&](const auto& r) { return r.name == name; })) {
+                std::println("Error: target '{}' has undeclared dependency '{}'", target.name, edge);
+                return false;
+            }
+            if (const auto it = interfaces.find(name); it != interfaces.end()) {
+                const auto& exports = it->second;
+                if (edge.starts_with('@') ? exports.default_target.empty() : !exports.exported_targets.contains(edge)) {
+                    std::println("Error: package '{}' does not export '{}'", name, edge);
+                    return false;
+                }
+            }
+        }
+        std::erase_if(target.dependencies, [&](const auto& edge) { return !find_target(project, edge); });
     }
-    return false;
+    std::vector<const TargetConfig*> order;
+    return collect_project_build_order(project, project_target_names(project), order);
 }
 
-auto validate_package_solution(PackageValidationRegistry& registry, const PackageRequirement& root,
-    const fs::path& temporary_root) -> bool {
-    PackageSolverState solved_state;
-    if (!resolve_validation_package_solution(registry, root, solved_state)) {
+auto publish_command(std::span<const std::string_view> args) -> bool {
+    fs::path root, registry_dir, mirrors;
+    std::string url, commit;
+    bool baseline = false;
+    bool dry_run = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto arg = args[i];
+        auto take = [&](auto& value) {
+            if (!value.empty() || i + 1 == args.size() || args[i + 1].empty() || is_option_argument(args[i + 1])) {
+                return false;
+            }
+            value = args[++i];
+            return true;
+        };
+        if (arg == "--baseline" && !baseline) {
+            baseline = true;
+        } else if (arg == "--dry-run" && !dry_run) {
+            dry_run = true;
+        } else if (!arg.empty() && !is_option_argument(arg) && root.empty()) {
+            root = arg;
+        } else if ((arg == ChangeDirectoryOptTag && take(root))
+            || (arg == "--registry" && take(registry_dir)) || (arg == "--source-dir" && take(mirrors))
+            || (arg == "--source" && take(url)) || (arg == "--source-revision" && take(commit))) {
+            continue;
+        } else {
+            std::println("Error: invalid or duplicate publish option '{}'. See 'bspm help publish'.", arg);
+            return false;
+        }
+    }
+    if (registry_dir.empty() || !valid_git_revision(commit)) {
+        std::println("Error: publish requires --registry <path> and --source-revision <40-digit Git commit ID>");
+        return false;
+    }
+    const auto slash = url.find('/', 8);
+    if (!url.starts_with("https://") || slash == std::string::npos || slash == 8 || slash + 1 == url.size()
+        || url.find_first_of(" \t\r\n\v\f\\\"@?#") != std::string::npos) {
+        std::println("Error: publish requires --source <https-url> without credentials, query or fragment");
+        return false;
+    }
+    root = fs::canonical(root.empty() ? "." : root);
+    DependenciesConfig manifest;
+    if (!load_package_requirements(root, manifest, true) || manifest.name.empty()) {
+        std::println("Error: publish requires bspm.manifest with package identity");
         return false;
     }
 
+    // Reserve the writer slot before reading the baseline. A preview needs no
+    // write access to the registry and never takes the writer's slot.
+    registry_dir = fs::canonical(registry_dir);
+    ValidationTemporaryRoot stage;
+    if (dry_run) {
+        if (!create_validation_temporary_root(stage)) {
+            return false;
+        }
+        stage.path = fs::canonical(stage.path);
+    } else {
+        const auto scratch = registry_dir / ".bspm.publish.tmp";
+        if (!fs::create_directory(scratch)) {
+            std::println("Error: publish staging directory '{}' already exists", scratch.string());
+            return false;
+        }
+        stage.path = scratch;
+    }
+
+    RegistryIndex registry;
+    if (!load_registry_index(registry_dir, registry)) {
+        return false;
+    }
+    const auto& name = manifest.name;
+    const auto relative = fs::path { "packages" } / name / manifest.version;
+    const auto destination = registry.root / relative;
+    const auto directory = destination.parent_path();
+    const auto baseline_path = registry.root / "baseline.bspm";
+    if (fs::weakly_canonical(directory) != directory || fs::canonical(baseline_path) != baseline_path
+        || package_file_type(baseline_path) != fs::file_type::regular) {
+        std::println("Error: refusing to publish through a redirected registry path");
+        return false;
+    }
+    if (package_file_type(destination) != fs::file_type::not_found) {
+        std::println("Error: '{}' already exists. Publish a new version.", destination.string());
+        return false;
+    }
+
+    if (const auto current = registry.baseline.find(name); current != registry.baseline.end()) {
+        std::string version;
+        std::size_t revision = 0;
+        bool has_revision = false;
+        if (exact_package_reference(current->second, version, revision, has_revision)
+            && version == manifest.version && revision != 0) {
+            std::println("Error: baseline already pins another revision of '{} {}'", name, version);
+            return false;
+        }
+    }
+    std::string recipe;
+    if (!prepare_publish_recipe(root / "build.bspm", recipe)) {
+        return false;
+    }
+    auto record = std::format("package {}\nversion {}\npackage-revision 0\n\nsource git {}\nsource-revision {}\n\n"
+                              "build registry build.bspm\n", name, manifest.version, url, commit);
+    for (const auto& request : manifest.requirements) {
+        record += "require " + request.name;
+        if (!request.version.empty()) {
+            record += " " + request.version;
+        }
+        record += '\n';
+    }
+
+    const auto entry = stage.path / relative;
+    const auto metadata_path = entry / "package.bspm";
+    fs::create_directories(entry);
+    const auto repo = mirrors.empty() ? root : fs::canonical(mirrors / name);
+    if (!write_text_file_atomically(metadata_path, record, "package record")
+        || !write_text_file_atomically(entry / "build.bspm", recipe, "build recipe")
+        || !validate_publish_entry(stage.path, metadata_path, repo, registry)) {
+        return false;
+    }
+    const auto updated = stage.path / "baseline.bspm";
+    std::unordered_map<std::string, std::string> pins;
+    if (baseline && (!prepare_baseline(registry, manifest, updated)
+        || !parse_registry_baseline(stage.path, pins) || pins[name] != manifest.version + "#0")) {
+        std::println("Error: cannot prepare updated baseline");
+        return false;
+    }
+
+    if (dry_run) {
+        std::println("Would publish '{}'\npackage.bspm\n{}\nbuild.bspm\n{}", destination.string(), record, recipe);
+        if (baseline) {
+            std::println("Would set baseline: package {} {}#0", name, manifest.version);
+        }
+        return true;
+    }
+
+    // Move both files together before changing the pin. Roll back only this
+    // release if the second rename fails, including any new empty parents.
+    std::vector<fs::path> created;
+    for (auto path = directory; !fs::exists(path); path = path.parent_path()) {
+        created.push_back(path);
+    }
+    fs::create_directories(directory);
+    if (package_file_type(destination) != fs::file_type::not_found) {
+        std::println("Error: '{}' already exists. Publish a new version.", destination.string());
+        return false;
+    }
+    fs::rename(entry, destination);
+    if (baseline) {
+        std::error_code ec;
+        fs::rename(updated, baseline_path, ec);
+        if (ec) {
+            std::println("Error: cannot update baseline: {}", ec.message());
+            fs::rename(destination, entry, ec);
+            if (ec) {
+                std::println("Error: failed to roll back '{}': {}", destination.string(), ec.message());
+            } else {
+                for (const auto& path : created) {
+                    fs::remove(path, ec);
+                }
+            }
+            return false;
+        }
+    }
+    std::println("Published {} {}#0 in '{}'{}", name, manifest.version, registry.root.string(),
+        baseline ? " and updated baseline" : "");
+    return true;
+}
+
+auto validate_package_solution(RegistryIndex& registry, const PackageRequirement& root,
+    const fs::path& temporary_root) -> bool {
+    DependenciesConfig dependencies;
+    dependencies.requirements.push_back(root);
+    PackageSolution solution;
     ProjectConfig project;
     project.name = "package-validation";
     project.root = temporary_root;
-    PackageTargetInterfaces package_interfaces;
-    enum class PackageVisitState { Visiting, Visited };
-    std::unordered_map<std::string, PackageVisitState> states;
-
-    std::function<bool(std::string_view)> import_package = [&](std::string_view package) {
-        if (const auto state = states.find(std::string { package }); state != states.end()) {
-            if (state->second == PackageVisitState::Visiting) {
-                std::println("Error: cyclic package dependency involving '{}'", package);
-                return false;
-            }
-            return true;
-        }
-        states[std::string { package }] = PackageVisitState::Visiting;
-
-        const auto selected = solved_state.selections.find(std::string { package });
-        auto* candidates = validation_candidates_for(registry, package);
-        if (selected == solved_state.selections.end() || !candidates || selected->second >= candidates->size()) {
-            std::println("Error: internal validation resolver error for package '{}'", package);
-            return false;
-        }
-        const auto& candidate = (*candidates)[selected->second];
-        for (const auto& dependency : candidate.metadata.requirements) {
-            if (!import_package(dependency.name)) {
-                return false;
-            }
-        }
-
-        fs::path source_root;
-        PackageTargetInterface package_interface;
-        if (!materialize_package_source(project, candidate.metadata, candidate.metadata_path, source_root)
-            || !import_package_targets(
-                project, candidate.metadata, source_root, candidate.metadata_path, package_interface)) {
-            return false;
-        }
-        package_interfaces.emplace(std::string { package }, std::move(package_interface));
-        states[std::string { package }] = PackageVisitState::Visited;
-        return true;
-    };
-
-    if (!import_package(root.name) || !resolve_and_validate_project_dependencies(project, package_interfaces)) {
+    if (!resolve_package_graph(registry, dependencies, {}, PackageResolutionMode::UpdateAll, {}, solution)
+        || !import_package_solution(project, solution)) {
         return false;
     }
     for (const auto& target : project.targets) {
@@ -7153,11 +8275,11 @@ auto package_validate_command(const fs::path& argument) -> bool {
         return false;
     }
 
-    PackageValidationRegistry registry;
-    if (!initialize_package_validation_registry(registry_root, registry)) {
+    RegistryIndex registry;
+    if (!load_registry_index(registry_root, registry)) {
         return false;
     }
-    auto* candidates = validation_candidates_for(registry, metadata.name);
+    auto* candidates = registry_candidates_for(registry, metadata.name);
     const auto reference = metadata.version + "#" + std::to_string(metadata.package_revision);
     if (!candidates || std::none_of(candidates->begin(), candidates->end(), [&](const auto& candidate) {
             return package_reference(candidate) == reference;
@@ -7175,7 +8297,7 @@ auto package_validate_command(const fs::path& argument) -> bool {
     return true;
 }
 
-auto discover_registry_package_versions(PackageValidationRegistry& registry,
+auto discover_registry_package_versions(RegistryIndex& registry,
     std::vector<PackageRequirement>& versions, std::size_t& package_count) -> bool {
     const auto packages_root = registry.root / "packages";
     std::error_code ec;
@@ -7229,9 +8351,9 @@ auto discover_registry_package_versions(PackageValidationRegistry& registry,
     return true;
 }
 
-auto validate_registry_baseline_references(PackageValidationRegistry& registry) -> bool {
+auto validate_registry_baseline_references(RegistryIndex& registry) -> bool {
     for (const auto& [package, reference] : registry.baseline) {
-        auto* candidates = validation_candidates_for(registry, package);
+        auto* candidates = registry_candidates_for(registry, package);
         if (!candidates) {
             return false;
         }
@@ -7253,8 +8375,8 @@ auto validate_registry_baseline_references(PackageValidationRegistry& registry) 
 }
 
 auto registry_validate_command(const fs::path& argument) -> bool {
-    PackageValidationRegistry registry;
-    if (!initialize_package_validation_registry(argument, registry)) {
+    RegistryIndex registry;
+    if (!load_registry_index(argument, registry)) {
         return false;
     }
 
@@ -7350,6 +8472,21 @@ int main(int argc, char* argv[]) {
         return registry_validate_command(configuration.path) ? 0 : 1;
     }
 
+    if (command == PublishTag) {
+        const std::vector<std::string_view> args(argv + 2, argv + argc);
+        try {
+            return publish_command(args) ? 0 : 1;
+        } catch (const fs::filesystem_error& error) {
+            std::println("Error: cannot publish package: {}", error.what());
+            return 1;
+        }
+    }
+
+    if (command == ResolveTag || command == LockTag) {
+        std::vector<std::string_view> args(argv + 2, argv + argc);
+        return resolution_command(command, args) ? 0 : 1;
+    }
+
     if (command == InstallTag || command == UpdateTag || command == AddTag || command == RemoveTag
         || command == SearchTag || command == InfoTag || command == OutdatedTag) {
         DependencyCommandConfiguration configuration;
@@ -7374,7 +8511,9 @@ int main(int argc, char* argv[]) {
         }
 
         if (command == InstallTag) {
-            if (!prepare_project_packages(dependency_project)) {
+            Context profile;
+            if (!apply_build_options(profile, configuration.packages.profile, InstallTag)
+                || !prepare_project_packages(dependency_project, PackageResolutionMode::UseLock, {}, configuration.packages)) {
                 return 1;
             }
             std::println("installed dependencies for '{}'", dependency_project.root.string());
@@ -7386,9 +8525,9 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             if (configuration.version.empty()) {
-                std::println("added '{}' to bspm.deps", configuration.package);
+                std::println("added '{}' to bspm.manifest", configuration.package);
             } else {
-                std::println("added '{} {}' to bspm.deps", configuration.package, configuration.version);
+                std::println("added '{} {}' to bspm.manifest", configuration.package, configuration.version);
             }
             return 0;
         }
@@ -7397,7 +8536,7 @@ int main(int argc, char* argv[]) {
             if (!remove_project_dependency(dependency_project, configuration.package)) {
                 return 1;
             }
-            std::println("removed '{}' from bspm.deps", configuration.package);
+            std::println("removed '{}' from bspm.manifest", configuration.package);
             return 0;
         }
 
@@ -7479,7 +8618,8 @@ int main(int argc, char* argv[]) {
         }
 
         const auto implicit_root = dir.empty() || subject == "all" ? fs::current_path() : dir;
-        if (dependency_manifest_present(implicit_root)) {
+        if (package_inputs_present(implicit_root) || contains_option(cli_options, LockedOptTag)
+            || contains_option(cli_options, OfflineOptTag)) {
             ProjectConfig implicit_project;
             if (!create_implicit_project(implicit_root, implicit_project)) {
                 return 1;
@@ -7552,7 +8692,8 @@ int main(int argc, char* argv[]) {
         }
 
         const auto implicit_root = dir.empty() || subject == "all" ? fs::current_path() : dir;
-        if (dependency_manifest_present(implicit_root)) {
+        if (package_inputs_present(implicit_root) || contains_option(cli_options, LockedOptTag)
+            || contains_option(cli_options, OfflineOptTag)) {
             ProjectConfig implicit_project;
             if (!create_implicit_project(implicit_root, implicit_project)) {
                 return 1;
@@ -7625,7 +8766,8 @@ int main(int argc, char* argv[]) {
         }
 
         const auto implicit_root = dir.empty() || subject == "all" ? fs::current_path() : dir;
-        if (dependency_manifest_present(implicit_root)) {
+        if (package_inputs_present(implicit_root) || contains_option(cli_options, LockedOptTag)
+            || contains_option(cli_options, OfflineOptTag)) {
             ProjectConfig implicit_project;
             if (!create_implicit_project(implicit_root, implicit_project)) {
                 return 1;
@@ -7709,7 +8851,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (command == InitTag) {
-        fs::path dir;
+        fs::path dir { "." };
         int32_t option_index = 2;
         if (argc > 2 && !is_option_argument(argv[2])) {
             dir = argv[2];
@@ -7720,8 +8862,12 @@ int main(int argc, char* argv[]) {
             std::println("Type '{} help {}' for more description.", context.name, InitTag);
             return 1;
         }
-        init_command(context, dir);
-        return 0;
+        DependenciesConfig dependencies;
+        LockConfig lock;
+        if (!load_package_inputs(dir, dependencies, lock)) {
+            return 1;
+        }
+        return init_command(context, dir) ? 0 : 1;
     }
 
     std::println("Error: '{}' unknown command!", command);

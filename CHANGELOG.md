@@ -1,9 +1,14 @@
 ## Unreleased
 
 ### Added
-- Exact-version packages from the central or a local Git registry through `bspm.deps`.
+- A single `bspm.manifest` with package identity, version, optional registry and `require` entries.
+- [Migration instructions](docs/packages.md#check-project-compatibility) for retired `bspm.deps` files and older manifests.
 - Deterministic `bspm.lock` generation that pins the registry commit, package recipe revisions, and source commits.
-- `bspm install` for lockfile-driven dependency materialization without building targets.
+- `bspm resolve` and `bspm lock` with explicit migration of legacy pins to format 2.
+- Offline source restore and optional `install --prebuild` for each compiler and mode.
+- `bspm publish` for staging and previewing new package versions in a local registry with optional baseline updates.
+- Public compile and link flags, private flag aliases and per-source MSVC dependency reports.
+- Versioned parallel build state with subsecond Windows file times and recovery after failed builds.
 - Full and package-scoped `bspm update` operations with atomic lockfile replacement.
 - Transactional `bspm add` and `bspm remove` commands that preserve manifest comments and roll back failed resolutions.
 - Registry and source build recipes imported as namespaced `package::target` dependencies.
@@ -20,6 +25,12 @@
 - Backslash line continuations in `bspm.build` and registry recipes.
 - C++ source discovery for `.cc`, `.cxx`, and `.c++`, plus `.ixx` and `.mpp` module interfaces.
 - Offline smoke coverage for registry resolution, source checkout, packaged C++ modules, public includes, compilation databases, and linking.
+
+### Fixed
+- Verified Git registry inputs before caching Git format 1 builds, including dry runs and editor commands.
+- Selected package outputs using each consumer's compiler and build mode. Application source filters, output names and target types stay local.
+- Initialized the current directory when `init` receives no path.
+- Checked Windows import libraries when reusing Clang and MSVC shared packages.
 
 ## [0.0.6] - 2026-08-12
 

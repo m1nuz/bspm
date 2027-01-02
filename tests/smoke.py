@@ -5,10 +5,10 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Literal
@@ -185,7 +185,7 @@ def create_registry_package_fixture(
     run(["git", "commit", "-m", "Create test registry"], cwd=registry)
 
     consumer = copy_fixture("package-consumer", workspace, suffix=suffix)
-    (consumer / "bspm.deps").write_text(f'registry "{registry.as_uri()}"\nrequire answer\n')
+    (consumer / "bspm.manifest").write_text(f'format 1\npackage project\nversion 0.1.0\nregistry "{registry.as_uri()}"\nrequire answer\n')
     return consumer
 
 
@@ -195,8 +195,8 @@ def create_implicit_registry_package_fixture(workspace: Path, *, suffix: str = "
     shutil.move(consumer / "app" / "main.cpp", consumer / "main.cpp")
     (consumer / "app").rmdir()
 
-    registry_line = (consumer / "bspm.deps").read_text().splitlines()[0]
-    (consumer / "bspm.deps").write_text(f"{registry_line}\n")
+    manifest = consumer / "bspm.manifest"
+    manifest.write_text(manifest.read_text().replace("require answer\n", ""))
     return consumer
 
 
@@ -272,8 +272,8 @@ def create_semver_registry_fixture(workspace: Path) -> tuple[Path, Path, Path, s
     consumer = workspace / "semver-consumer"
     consumer.mkdir()
     (consumer / "main.cpp").write_text("int main() { return 0; }\n")
-    (consumer / "bspm.deps").write_text(
-        f'registry "{registry.as_uri()}"\n'
+    (consumer / "bspm.manifest").write_text(
+        f'format 1\npackage project\nversion 0.1.0\nregistry "{registry.as_uri()}"\n'
         "require chooser >=1.0.0 <3.0.0\n"
         "require right ^1.0.0\n"
         "require narrow ^1.0.0\n"
@@ -327,24 +327,117 @@ def build_command(bspm: Path, toolchain: Toolchain, *args: object) -> list[objec
 
 def assert_generated_project_scaffolds(bspm: Path, workspace: Path) -> None:
     simple = workspace / "generated-simple"
-    run([bspm, "init", simple])
-    expect((simple / "bspm.deps").is_file(), "plain init should create bspm.deps")
+    for name in ("generated-simple", "folder with spaces"):
+        folder = workspace / name
+        run([bspm, "init", folder])
+        expected = f"format 1\npackage {name.replace(' ', '-')}\nversion 0.1.0\n"
+        expect((folder / "bspm.manifest").read_text() == expected, "init should write a valid package identity")
+        expect(not (folder / "bspm.deps").exists(), "init must create only the manifest")
+        run([bspm, "build", folder, "--dry-run"])
     expect(not (simple / "bspm.lock").exists(), "plain init should not create an unresolved lockfile")
     expect(".bspm/" in (simple / ".gitignore").read_text(), "plain init should ignore package caches")
     expect((simple / "main.cpp").is_file(), "plain init should create main.cpp")
 
     project = workspace / "generated-project"
     run([bspm, "init", project, "--project"])
-    expect((project / "bspm.deps").is_file(), "project init should create bspm.deps")
+    manifest = project / "bspm.manifest"
+    expect(manifest.read_text() == "format 1\npackage generated-project\nversion 0.1.0\n", "project identity")
+    manifest.write_text(manifest.read_text() + "# keep user edits\n")
+    run([bspm, "init", "--project"], cwd=project)
+    expect("# keep user edits" in manifest.read_text(), "reinitialization should preserve the manifest")
+    expect(not (project / "bspm.deps").exists(), "project init uses one manifest")
+    empty = workspace / "empty folder"
+    empty.mkdir()
+    run([bspm, "add", "empty-folder"], cwd=empty, expected=1)
+    expect(not list(empty.iterdir()), "reject self-dependency before creating a manifest")
+    run([bspm, "init", "."], cwd=empty)
+    expect("package empty-folder\n" in (empty / "bspm.manifest").read_text(), "use the current folder name")
     expect(not (project / "bspm.lock").exists(), "project init should not create an unresolved lockfile")
     expect(".bspm/" in (project / ".gitignore").read_text(), "project init should ignore package caches")
     expect((project / "bspm.build").is_file(), "project init should create bspm.build")
     expect((project / "app" / "main.cpp").is_file(), "project init should create app/main.cpp")
 
 
+def assert_package_input_protection(bspm: Path, workspace: Path) -> None:
+    project = workspace / "old-inputs"
+    project.mkdir()
+    (project / "main.cpp").write_text("int main() {}\n")
+    manifest = project / "bspm.manifest"
+    header = "format 1\npackage hello\nversion 0.1.0\n"
+    manifest.write_text(header + "dependency fmt\n")
+    deps = project / "bspm.deps"
+    lock = project / "bspm.lock"
+    example = ROOT / "examples" / "simple" / "bspm.lock"
+    git_lock = example.read_bytes().replace(b"project simple ", b"project hello ")
+    lock.write_bytes(git_lock)
+    env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0"}
+
+    def snapshot() -> dict[Path, tuple[bytes, int] | None]:
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else None for p in project.rglob("*")}
+
+    def reject(args: list[object], *messages: str) -> None:
+        before = snapshot()
+        result = run([bspm, *args], expected=1, env=env)
+        expect(snapshot() == before, f"{args} changed an incompatible project")
+        for message in messages:
+            expect(message in result.stdout, f"missing {message} in {result.stdout}")
+
+    update = ["update", "-C", project]
+    reject(update, "bspm.manifest")
+    for args in (["install"], ["update", "fmt"], ["add", "other"], ["remove", "fmt"],
+                 ["search"], ["info", "fmt"], ["outdated"]):
+        reject([*args, "-C", project], "bspm.manifest")
+    reject(["init", project, "--project"], "bspm.manifest")
+    lock.unlink()
+    for command in ("build", "graph", "compile-commands"):
+        reject([command, project], "bspm.manifest")
+    reject(["build", project, "--dry-run"], "bspm.manifest")
+    manifest.unlink()
+    deps.write_bytes(b"# preserve comments\r\nrequire fmt\r\n")
+    lock.write_bytes(git_lock)
+    for args in (["install"], ["update"], ["add", "other"], ["remove", "fmt"], ["search"], ["info", "fmt"],
+                 ["outdated"], ["resolve"], ["lock"]):
+        reject([*args, "-C", project], "bspm.deps", "bspm.manifest")
+    reject(["init", project], "bspm.deps")
+    reject(["build", project, "--dry-run"], "bspm.deps")
+    config = project / "bspm.build"
+    config.write_text("project demo\ntarget app . --bin\n")
+    manifest.write_text(header + "require fmt\n")
+    for command in ("build", "graph", "compile-commands"):
+        reject([command, project, "--project"], "bspm.manifest", "bspm.deps")
+    reject(update, "bspm.manifest", "bspm.deps")
+    config.unlink()
+    deps.unlink()
+    for contents in (b"format 99\n", b"not a lock\n", b"", git_lock + b"\nproject hello 0.1.0\n"):
+        lock.write_bytes(contents)
+        reject(update, "bspm.lock")
+        reject(["add", "other", "-C", project], "bspm.lock")
+        reject(["remove", "fmt", "-C", project], "bspm.lock")
+    lock.write_bytes(git_lock)
+    manifest.write_text(header + "registry ../different\nrequire fmt\n")
+    for args in (["add", "other"], ["remove", "fmt"], ["update", "fmt"], ["install"]):
+        reject([*args, "-C", project], "bspm.manifest", "bspm.lock", "registry")
+    manifest.unlink()
+    reject(update, "bspm.manifest")
+    reject(["build", project, "--dry-run"], "bspm.manifest")
+    reject(["init", project], "bspm.manifest")
+    manifest.mkdir()
+    reject(update, "bspm.manifest")
+    manifest.rmdir()
+    lock.unlink()
+    manifest.write_text(header)
+    legacy = project / ".dependencies"
+    legacy.write_bytes(b"require legacy\n")
+    reject(update, ".dependencies")
+    legacy.write_bytes(b"")
+    run([bspm, *update], env=env)
+    expect(not lock.exists() and legacy.exists(), "empty legacy placeholder beside bspm.manifest is harmless")
+
+
 def assert_cli_basics(bspm: Path, toolchain: Toolchain) -> None:
     help_result = run([bspm, "help"])
     expect("Usage:" in help_result.stdout, "help output should include Usage")
+    expect("bspm.manifest" in run([bspm, "help", "init"]).stdout, "document the generated manifest")
 
     doctor_result = run([bspm, "doctor", "-c", toolchain.bspm_selector])
     expect("bspm doctor" in doctor_result.stdout, "doctor output should include command title")
@@ -356,8 +449,15 @@ def assert_cli_basics(bspm: Path, toolchain: Toolchain) -> None:
     compile_commands_help_result = run([bspm, "help", "compile-commands"])
     expect("compile_commands.json" in compile_commands_help_result.stdout, "compile-commands help should describe output")
 
+    publish_help = run([bspm, "help", "publish"]).stdout
+    for option in ("--registry", "--source", "--source-revision", "--source-dir", "--baseline", "--dry-run"):
+        expect(option in publish_help, f"publish help should describe {option}")
     install_help_result = run([bspm, "help", "install"])
+    expect("bspm.manifest" in run([bspm, "help", "resolve"]).stdout, "describe read-only manifest resolution")
+    expect("--migrate" in run([bspm, "help", "lock"]).stdout, "describe explicit lock migration")
     expect("bspm.lock" in install_help_result.stdout, "install help should describe locked installation")
+    for option in ("--source-dir", "--registry", "--offline", "--prebuild"):
+        expect(option in install_help_result.stdout, f"install help should describe {option}")
 
     search_help_result = run([bspm, "help", "search"])
     expect("selected registry" in search_help_result.stdout, "search help should describe registry discovery")
@@ -412,6 +512,9 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
     )
     expect("-DBSPM_DRY_RUN=1" in flag_result.stdout, "dry-run should include user compiler flags")
     expect("-Wl,--dry-run-flag" in flag_result.stdout, "dry-run should include user linker flags")
+    aliases = run(build_command(bspm, toolchain, simple, "--dry-run",
+                                "--compile-flag", "-DBSPM_DRY_RUN=1", "--link-flag", "-Wl,--dry-run-flag"))
+    expect(aliases.stdout == flag_result.stdout, "private flag aliases should produce identical folder commands")
 
     nested = copy_fixture("nested-module", workspace, suffix="-dry-run")
     nested_result = run(build_command(bspm, toolchain, nested, "--dry-run"))
@@ -454,7 +557,7 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
         "package answer 1.0.0#0\n"
         "package stable 1.0.0#0\n"
     )
-    dependencies_path = package_consumer / "bspm.deps"
+    dependencies_path = package_consumer / "bspm.manifest"
     dependencies_path.write_text(dependencies_path.read_text() + "# keep this dependency comment\n")
     run(["git", "add", "baseline.bspm", "packages/stable"], cwd=registry)
     run(["git", "commit", "-m", "Add stable test package"], cwd=registry)
@@ -470,12 +573,12 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
     lock_after_add = lock_path.read_text()
     duplicate_add_result = run([bspm, "add", "stable", "-C", package_consumer], expected=1)
     expect("already a direct requirement" in duplicate_add_result.stdout, "add should reject duplicate requirements")
-    expect(dependencies_path.read_text() == manifest_after_add, "duplicate add should preserve bspm.deps")
+    expect(dependencies_path.read_text() == manifest_after_add, "duplicate add should preserve bspm.manifest")
     expect(lock_path.read_text() == lock_after_add, "duplicate add should preserve bspm.lock")
 
     missing_add_result = run([bspm, "add", "missing", "-C", package_consumer], expected=1)
     expect("no requested version or registry baseline" in missing_add_result.stdout, "failed add should report resolution errors")
-    expect(dependencies_path.read_text() == manifest_after_add, "failed add should roll back bspm.deps")
+    expect(dependencies_path.read_text() == manifest_after_add, "failed add should roll back bspm.manifest")
     expect(lock_path.read_text() == lock_after_add, "failed add should preserve bspm.lock")
 
     package_result = run(build_command(bspm, toolchain, package_consumer, "--project", "--dry-run"))
@@ -483,7 +586,8 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
     expect("include" in package_result.stdout, "package public includes should propagate to the consumer")
     expect(lock_path.is_file(), "successful package resolution should create bspm.lock")
     lock_contents = lock_path.read_text()
-    expect(lock_contents.startswith("format 1\nregistry "), "bspm.lock should declare its format and registry")
+    expect(lock_contents.startswith("format 2\nregistry smoke git "), "new locks should identify the Git registry")
+    expect("project project 0.1.0\nrequire answer\n" in lock_contents, "lock the manifest identity and request")
     expect("package answer 1.0.0#0 " in lock_contents, "bspm.lock should pin the package recipe")
     stable_lock_line = next(line for line in lock_contents.splitlines() if line.startswith("package stable "))
 
@@ -567,11 +671,16 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
 
     dependencies_path.write_text(dependencies_path.read_text().replace("require answer 1.0.0#1", "require answer"))
     lock_path.write_text("not a lock\n")
+    invalid_lock = lock_path.read_bytes()
+    invalid_update = run([bspm, "update", "-C", package_consumer], expected=1)
+    expect("bspm.lock" in invalid_update.stdout, "full update must diagnose an unknown lock")
+    expect(lock_path.read_bytes() == invalid_lock, "full update must preserve an unknown lock")
+    lock_path.write_text(lock_contents)
     full_update_result = run([bspm, "update", "-C", package_consumer])
     expect("updated all dependencies" in full_update_result.stdout, "full update should report success")
     expect(
         "package answer 2.0.0#0 " in lock_path.read_text(),
-        "full update should atomically replace an invalid old lockfile",
+        "full update should replace a valid but stale lockfile",
     )
 
     alternate_registry = workspace / "alternate-test-registry-dry-run"
@@ -584,7 +693,7 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
     dependencies_path.write_text(dependencies_path.read_text().replace(registry.as_uri(), alternate_registry.as_uri()))
     run([bspm, "update", "-C", package_consumer])
     expect(
-        f"registry {alternate_registry.as_uri()} " in lock_path.read_text(),
+        f"registry-source {alternate_registry.as_uri()}\n" in lock_path.read_text(),
         "full update should safely switch the cached registry origin",
     )
 
@@ -592,7 +701,7 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
     lock_before_failed_remove = lock_path.read_text()
     failed_remove_result = run([bspm, "remove", "answer", "-C", package_consumer], expected=1)
     expect("unknown package alias '@answer'" in failed_remove_result.stdout, "remove should validate project consumers")
-    expect(dependencies_path.read_text() == manifest_before_failed_remove, "failed remove should restore bspm.deps")
+    expect(dependencies_path.read_text() == manifest_before_failed_remove, "failed remove should restore bspm.manifest")
     expect(lock_path.read_text() == lock_before_failed_remove, "failed remove should preserve bspm.lock")
 
     dependencies_path.write_text(
@@ -611,7 +720,7 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
     implicit_consumer = create_implicit_registry_package_fixture(workspace, suffix="-implicit-dry-run")
     implicit_add = run([bspm, "add", "answer"], cwd=implicit_consumer)
     expect("added 'answer'" in implicit_add.stdout, "add should support simple projects without bspm.build")
-    expect("require answer" in (implicit_consumer / "bspm.deps").read_text(), "add should update the simple manifest")
+    expect("require answer" in (implicit_consumer / "bspm.manifest").read_text(), "add should update the simple manifest")
     expect((implicit_consumer / "bspm.lock").is_file(), "add should lock simple-project dependencies")
 
     (implicit_consumer / ".bspm" / "should-not-build.cpp").write_text("int package_cache_probe;\n")
@@ -646,7 +755,7 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
 
     implicit_remove = run([bspm, "remove", "answer"], cwd=implicit_consumer)
     expect("removed 'answer'" in implicit_remove.stdout, "remove should support simple projects")
-    expect("require answer" not in (implicit_consumer / "bspm.deps").read_text(), "remove should update the manifest")
+    expect("require answer" not in (implicit_consumer / "bspm.manifest").read_text(), "remove should update the manifest")
     expect(not (implicit_consumer / "bspm.lock").exists(), "removing the last simple dependency should prune the lock")
 
 
@@ -664,10 +773,337 @@ def assert_simple_binary(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
     expect(spaced_result.stdout.strip() == "simple-bin: ok", "simple binary should build and run from a path with spaces")
 
 
+def assert_lock_migration(bspm: Path, workspace: Path) -> None:
+    registry = workspace / "lock registry"
+    registry.mkdir()
+    (registry / "registry.bspm").write_text("registry fixture\nformat 1\n")
+    baseline = registry / "baseline.bspm"
+    baseline.write_text("package api 1.0.0#2\n")
+    app = workspace / "locked project"
+    app.mkdir()
+    manifest = app / "bspm.manifest"
+    header = "format 1\npackage demo\nversion 0.1.0\n"
+    manifest.write_text(header + "require api\n")
+    path = app / "bspm.lock"
+    staging = app / ".bspm.lock.tmp"
+    lock = [bspm, "lock", "-C", app, "--registry", registry]
+    resolve = [bspm, "resolve", app, "--registry", registry, "--locked"]
+
+    def package(name: str, version: str, revision: int, commit: str, edges: str = "") -> str:
+        folder = registry / "packages" / name / version
+        folder.mkdir(parents=True)
+        source = f"source git https://example.invalid/{name}.git\nsource-revision {commit}\n"
+        (folder / "package.bspm").write_text(
+            f"package {name}\nversion {version}\npackage-revision {revision}\n{source}build registry build.bspm\n{edges}"
+        )
+        recipe = f"project {name}\ntarget {name} . --lib\n"
+        (folder / "build.bspm").write_bytes(recipe.replace("\n", "\r\n").encode())
+        fingerprint = 14695981039346656037
+        for byte in recipe.replace("\n", "\0").encode():
+            fingerprint = (fingerprint ^ byte) * 1099511628211 % (1 << 64)
+        return (f"package {name} {version}#{revision}\n{source}build registry packages/{name}/{version}/build.bspm\n"
+                f"recipe-fingerprint {fingerprint:016x}\n{edges}")
+
+    core = package("core", "1.1.0", 4, "1" * 40)
+    api = package("api", "1.0.0", 2, "2" * 40, "dependency core >=1.0.0,<2.0.0\n")
+    package("core", "1.3.0", 0, "3" * 40)
+    package("api", "2.0.0", 0, "4" * 40)
+    for command in (resolve, [*lock, "--check"], [*lock, "--migrate"], [*lock, "--check", "--update"],
+                    [*lock, "--locked"], [*lock, "--migrate", "--update"], [*resolve, "--update"]):
+        run(command, expected=1)
+    expect(not path.exists(), "strict checks and invalid combinations must not create a lock")
+
+    legacy = "# old lock\nformat 1\nregistry fixture\nproject demo 0.1.0\n  dependency api\n\n" + core + api
+    path.write_bytes(legacy.replace("\n", "\r\n").encode())
+    saved = path.read_bytes(), path.stat().st_mtime_ns
+    baseline.write_text("package api 2.0.0#0\n")
+    before = run(resolve).stdout
+    expect("package core 1.1.0#4" in before and "package api 1.0.0#2" in before, "retain both legacy pins")
+    run(lock)
+    run([*lock, "--check"])
+    run([*lock, "--update"], expected=1)
+    expect((path.read_bytes(), path.stat().st_mtime_ns) == saved, "preserve legacy bytes, comments and timestamps")
+
+    def reject_edit(target: Path, old: bytes, new: bytes) -> None:
+        original = target.read_bytes()
+        expect(old in original, "fixture edit must change the input")
+        target.write_bytes(original.replace(old, new))
+        expected = path.read_bytes(), path.stat().st_mtime_ns
+        for command in (resolve, [*lock, "--check"], [*lock, "--migrate"]):
+            run(command, expected=1)
+            expect((path.read_bytes(), path.stat().st_mtime_ns) == expected, "reject drift without replacing the lock")
+        target.write_bytes(original)
+
+    record = registry / "packages/core/1.1.0/package.bspm"
+    recipe = record.parent / "build.bspm"
+    reject_edit(recipe, b"project core", b"project changed")
+    reject_edit(record, b"core.git", b"replacement.git")
+    reject_edit(record, b"1" * 40, b"9" * 40)
+    reject_edit(record, b"package-revision 4", b"package-revision 5")
+    reject_edit(manifest, b"require api", b"require api ^1.0.0")
+    reject_edit(path, b"registry fixture", b"registry fixture " + b"a" * 40)
+    reject_edit(path, b"dependency core", b"dependency absent")
+    record.rename(record.with_suffix(".missing"))
+    run([*lock, "--migrate"], expected=1)
+    record.with_suffix(".missing").rename(record)
+    staging.mkdir()
+    run([*lock, "--migrate"], expected=1)
+    expect(staging.is_dir() and path.read_bytes() == saved[0], "respect concurrent staging and missing records")
+    staging.rmdir()
+    if os.name == "nt":
+        path.chmod(0o444)
+        try:
+            run([*lock, "--migrate"], expected=1)
+            expect(not staging.exists() and path.read_bytes() == saved[0], "failed replacement must clean up")
+        finally:
+            path.chmod(0o666)
+
+    run([*lock, "--migrate"])
+    migrated = path.read_bytes()
+    expect(migrated.startswith(b"format 2\nregistry fixture local\n") and b"\r" not in migrated, "local snapshot")
+    expect(migrated.count(b"recipe-fingerprint ") == 2 and b"dependency core >=1.0.0,<2.0.0" in migrated,
+           "preserve transitive edges and recipe fingerprints")
+    expect(b"project demo 0.1.0\nrequire api\n" in migrated, "canonical identity and direct requirements")
+    for old in (migrated.replace(b"project demo 0.1.0", b"project anonymous"),
+                b"".join(row for row in migrated.splitlines(True) if not row.startswith(b"registry-source "))
+                .replace(b"require api", b"dependency api")):
+        path.write_bytes(old)
+        expect(run(resolve).stdout == before, "inspect old format 2 pins using the new manifest")
+        run([bspm, "update", "-C", app], expected=1)
+        expect(path.read_bytes() == old, "an ordinary update must not replace a legacy lock")
+        run([*lock, "--migrate"])
+        expect(path.read_bytes() == migrated, "explicit migration preserves the original graph")
+    run([*lock, "--migrate"])
+    expect(path.read_bytes() == migrated, "repeated migration is a no-op")
+    expect(run(resolve).stdout == before, "migration must preserve all selected package and source revisions")
+    run([*lock, "--check"])
+    reject_edit(recipe, b"target core", b"target changed")
+    reject_edit(path, b"registry fixture local", b"registry other local")
+    reject_edit(path, b"package api", b"package core")
+    reject_edit(path, b"source git", b"unknown git")
+    reject_edit(path, b"format 2", b"format 99")
+    recipe.write_bytes(recipe.read_bytes().replace(b"\r\n", b"\n"))
+    run([*lock, "--check"])
+    manifest.write_text(header + "require missing\n")
+    run([*lock, "--update"], expected=1)
+    expect(path.read_bytes() == migrated, "failed refresh must keep format 2")
+    manifest.write_text(header + "require api\n")
+    run([*lock, "--update"])
+    expect("package api 2.0.0#0" in run(resolve).stdout and "core" not in path.read_text(), "explicit refresh")
+    path.unlink()
+    run(lock)
+    run([*lock, "--check"])
+    source_record = registry / "packages/api/2.0.0/package.bspm"
+    source_record.write_text(source_record.read_text().replace("build registry build.bspm", "build source bspm.build"))
+    run([*lock, "--check"], expected=1)
+    run([*lock, "--update"])
+    run([*lock, "--check"])
+    expect("build source bspm.build" in path.read_text() and "recipe-fingerprint" not in path.read_text(),
+           "a pinned source commit covers its own recipe without checking out sources")
+    manifest.write_text(header)
+    run([*lock, "--update"])
+    run([*lock, "--check"])
+    expect("package " not in path.read_text(), "an empty manifest can lock an empty graph")
+    # MSYS2 Python can mix separators in paths returned by Path.iterdir().
+    entries = set(os.listdir(app))
+    expect(entries == {manifest.name, path.name},
+           f"lock and resolve must never install dependencies, found {sorted(entries)}")
+
+
+def assert_git_lock_migration(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    app = create_registry_package_fixture(workspace, suffix="-lock")
+    registry = workspace / "test-registry-lock"
+    revision = run(["git", "rev-parse", "HEAD"], cwd=registry).stdout.strip()
+    source = run(["git", "rev-parse", "HEAD"], cwd=workspace / "answer-package-source-lock").stdout.strip()
+    deps = app / "bspm.manifest"
+    deps.write_text("format 1\npackage app\nversion 0.1.0\nregistry ../test-registry-lock\nrequire answer >=1.0.0 <2.0.0\n")
+    lock = [bspm, "lock", app]
+    path = app / "bspm.lock"
+    for command in (["install", "-C", app], ["build", app, "--project", "--dry-run"],
+                    ["graph", app, "--project"], ["compile-commands", app, "--project"]):
+        run([bspm, *command, "--locked"], expected=1)
+    expect(not path.exists() and not (app / ".bspm").exists(), "fail before restoring a missing lock")
+    deps.write_text("format 1\npackage app\nversion 0.1.0\nregistry https://example.invalid/unavailable.git\nrequire answer\n")
+    for command in (["install", "-C", app], ["graph", app, "--project"], ["compile-commands", app, "--project"]):
+        miss = run([bspm, *command, "--offline"],
+                   expected=1, env={**os.environ, "GIT_ALLOW_PROTOCOL": ""})
+        expect("registry" in miss.stdout and "fetch registry" not in miss.stdout, "offline planning must not fetch")
+
+    extra = registry / "packages/answer/2.0.0"
+    shutil.copytree(registry / "packages/answer/1.0.0", extra)
+    record = extra / "package.bspm"
+    record.write_text(record.read_text().replace("version 1.0.0", "version 2.0.0"))
+    deps.write_text("format 1\npackage app\nversion 0.1.0\nregistry ../test-registry-lock\nrequire answer 2.0.0\n")
+    run(lock, expected=1)
+    expect(not path.exists(), "a Git lock must not reference untracked registry records")
+    deps.write_text("format 1\npackage app\nversion 0.1.0\nregistry ../test-registry-lock\nrequire answer >=1.0.0 <2.0.0\n")
+
+    legacy = (f"format 1\nregistry ../test-registry-lock {revision}\npackage answer 1.0.0#0 {source}\n").encode()
+    path.write_bytes(legacy)
+    resolve = [bspm, "resolve", "--locked", app]
+    original = run(resolve).stdout
+    run([*lock, "--check"])
+    expect(path.read_bytes() == legacy, "read-only Git checks preserve format 1")
+    recipe = registry / "packages/answer/1.0.0/build.bspm"
+    saved = recipe.read_bytes()
+    recipe.write_bytes(saved + b"# uncommitted recipe\n")
+    run([*lock, "--migrate"], expected=1)
+    for args in (["build"], ["build", "--dry-run"], ["graph"], ["compile-commands"]):
+        result = run([bspm, args[0], app, "--project", *args[1:]], expected=1)
+        expect("pinned registry revision" in result.stdout, "verify Git recipes even without --locked")
+    expect(not (app / ".bspm").exists(), "dirty recipes must never seed an offline snapshot")
+    expect(path.read_bytes() == legacy, "a Git pin must cover uncommitted recipe changes")
+    recipe.write_bytes(saved)
+    offline = workspace / "git-offline"
+    shutil.copytree(app, offline)
+    run(build_command(bspm, toolchain, offline, "--project", "--dry-run"))
+    moved = registry.rename(workspace / "hidden-registry")
+    run(build_command(bspm, toolchain, offline, "--project", "--locked", "--offline", "--dry-run"))
+    expect((offline / "bspm.lock").read_bytes() == legacy, "a verified Git snapshot works offline")
+    moved.rename(registry)
+    path.write_bytes(legacy.replace(source.encode(), b"0" * 40))
+    run([*lock, "--migrate"], expected=1)
+    expect(b"0" * 40 in path.read_bytes(), "reject stale source commit")
+    path.write_bytes(legacy)
+    run([*lock, "--migrate"])
+    converted = path.read_bytes()
+    expect(f"registry smoke git {revision}\n".encode() in converted and b"require answer >=1.0.0,<2.0.0" in converted,
+           "migration retains the registry commit and normalizes requests")
+    expect(original == run(resolve).stdout, "locked version, revision and source pin survive migration")
+    deps.write_text(deps.read_text().replace(" <2.0.0", ",<2.0.0"))
+    run([*lock, "--check"])
+    recipe.write_bytes(saved + b"# drift\n")
+    run([bspm, "install", "--locked", "-C", app], expected=1)
+    expect(not (app / ".bspm").exists(), "detect stale recipes before materializing sources")
+    recipe.write_bytes(saved)
+    for broken in (converted + b"project other 0.1.0\n", converted.replace(b"format 2", b"format 99"),
+                   converted.replace(b"require answer", b"unknown answer")):
+        path.write_bytes(broken)
+        run([bspm, "update", "-C", app], expected=1)
+        run([*lock, "--update"], expected=1)
+        expect(path.read_bytes() == broken, "updates cannot replace malformed or mixed layouts")
+    path.write_bytes(converted)
+    run([bspm, "install", "--locked", "-C", app])
+    run(build_command(bspm, toolchain, app, "--project", "--locked", "--dry-run"))
+    expect(path.read_bytes() == converted, "locked install never rewrites format 2")
+    path.write_bytes(legacy)
+    run([bspm, "update", "-C", app])
+    expect(path.read_bytes().startswith(b"format 1\n"), "ordinary updates must not implicitly migrate")
+
+
+def assert_manifest_resolution(bspm: Path, workspace: Path) -> None:
+    # Metadata only. Neither the registry nor the unavailable sources are Git checkouts.
+    registry = workspace / "local index"
+    registry.mkdir()
+    (registry / "registry.bspm").write_text("registry shared\nformat 1\n")
+    baseline = registry / "baseline.bspm"
+    baseline.write_text("package core 1.2.3#0\n")
+    project = workspace / "resolver"
+    project.mkdir()
+    manifest = project / "bspm.manifest"
+    deps = project / "bspm.deps"
+    header = "format 1\npackage demo\nversion 0.1.0\n"
+    command = [bspm, "resolve", project, "--registry", registry]
+    (project / ".dependencies").touch()
+
+    def record(name: str, version: str, edges: str = "") -> Path:
+        write_semver_registry_package(registry, workspace / "missing", "1" * 40, name, version, [])
+        path = registry / "packages" / name / version / "package.bspm"
+        path.write_text(path.read_text() + edges)
+        return path
+
+    def inspect(expected: int = 0) -> str:
+        def snapshot() -> dict[Path, bytes | None]:
+            return {p: p.read_bytes() if p.is_file() else None for p in project.rglob("*")}
+
+        before = snapshot()
+        output = run(command, expected=expected).stdout
+        expect(snapshot() == before, "resolve should never change the project, lock or caches")
+        return output
+
+    for version in ("0.0.0", "0.0.1", "0.0.2", "0.2.1", "0.2.5", "0.3.0",
+                    "1.2.3", "1.2.8", "1.10.0", "1.9.1", "2.0.0", "3.0.0-rc.1", "3.0.0-rc.10"):
+        record("core", version)
+    (registry / "packages" / "core" / "9.0.0").mkdir()
+    for constraint, version in [
+        ("", "1.2.3"), ("1.2.3#0", "1.2.3"), ("*", "2.0.0"), ("^1.2.3", "1.10.0"),
+        ("~1.2.3", "1.2.8"), ("^0.2.1", "0.2.5"), ("^0.0.1", "0.0.1"), ("^0.0.0", "0.0.0"),
+        (">=1.2.3,<1.10.0", "1.9.1"), (">1.2.3 <=1.2.8", "1.2.8"), ("<0.2.1", "0.0.2"),
+        (">=1.2.3 , <1.10.0", "1.9.1"),
+        (">=2.0.0", "2.0.0"), ("<=1.2.3", "1.2.3"), (">=3.0.0-rc.1, <3.0.0", "3.0.0-rc.10"),
+    ]:
+        manifest.write_text(header + f"require core {constraint}\n")
+        expect(f"package core {version}#0\n" in inspect(), f"manifest selection for {constraint!r}")
+
+    for bad in (">=", "~1.2", "^1.0.0#0", ">1.0.0,", "<1.0.0,,>0.0.1", ">>1.0.0", "*#2", "^1.0.0 || ^2.0.0"):
+        manifest.write_text(header + f"require core {bad}\n")
+        expect("invalid package constraint" in inspect(1), f"reject malformed constraint {bad}")
+    for bad in ("format 2\n", "format 1\nversion 1.0.0\n", "format 1\npackage demo\n",
+                header + "dependency core\n", header + "registry x\nregistry y\n", header + "version 1.0.0\n", header + "require demo\n",
+                header + "require core\nrequire core ^1.0.0\n", "package demo\n" + header):
+        manifest.write_text(bad)
+        expect("bspm.manifest" in inspect(1), "reject invalid manifest")
+    huge = "18446744073709551616"
+    record("large", f"{huge}.1.2")
+    manifest.write_text(header + f"require large ^{huge}.0.0\n")
+    expect(f"package large {huge}.1.2#0" in inspect(), "avoid overflowing core versions and caret bounds")
+
+    record("left", "1.0.0", "dependency core ^1.2.3\n")
+    right = record("right", "1.0.0", "require core <1.9.0\n")
+    manifest.write_text(header + "require right 1.0.0\nrequire left 1.0.0\n")
+    graph = inspect()
+    expect(graph.count("package core 1.2.8#0") == 1, "intersect requirements from both registry dialects")
+    expect(graph.index("package core") < graph.index("package left"), "dependencies precede consumers")
+    manifest.write_text(header + "require left 1.0.0\nrequire right 1.0.0\n")
+    expect(inspect() == graph, "manifest declaration order should not change the result")
+    deps.write_text('registry "../local index"\nrequire left 1.0.0\nrequire right 1.0.0\n')
+    expect("bspm.deps" in inspect(1), "reject two sources of dependency declarations")
+    deps.unlink()
+    manifest.write_text(header + 'registry "../local index"\nrequire left 1.0.0\nrequire right 1.0.0\n')
+    expect(run([bspm, "resolve", "-C", project]).stdout == graph, "manifest registry selection")
+    saved = manifest.read_bytes(), manifest.stat().st_mtime_ns
+    expect("cannot depend on itself" in run([bspm, "add", "demo", "-C", project], expected=1).stdout,
+           "reject adding the project as its own dependency")
+    expect((manifest.read_bytes(), manifest.stat().st_mtime_ns) == saved, "reject self-dependencies before editing")
+    manifest.write_text(header + "require left 1.0.0\nrequire right 1.0.0\n")
+    original = right.read_text().replace("require core <1.9.0\n", "")
+    right.write_text(original + "require core\n")
+    expect("package core 1.2.3#0" in inspect(), "a bare request constrains the entire graph")
+    baseline.write_text("package core 1.2.8#0\n")
+    expect("package core 1.2.8#0" in inspect(), "fresh resolution follows a moving baseline")
+    right.write_text(original + "require core >=2.0.0\n")
+    failure = inspect(1)
+    for path in ("demo -> left requires core ^1.2.3", "demo -> right requires core >=2.0.0"):
+        expect(path in failure, f"missing conflict path {path}")
+    right.write_text(original + "require core\ndependency core\n")
+    expect("more than once" in inspect(1), "reject duplicate edges across dialects")
+
+    record("addon", "1.0.0", "require core ~1.2.3\n")
+    record("obsolete", "1.0.0")
+    newer = record("addon", "1.1.0")
+    template = newer.read_text()
+    manifest.write_text(header + "require addon ^1.0.0\nrequire core 1.2.8#0\n")
+    for edges in ("dependency obsolete 1.0.0\nrequire core ^2.0.0\n", "dependency missing ^9.0.0\n",
+                  "dependency demo\n", "require addon 1.1.0\n"):
+        newer.write_text(template + edges)
+        graph = inspect()
+        expect("package addon 1.0.0#0" in graph and "obsolete" not in graph, "discard failed candidate subtree")
+    newer.write_text(template + "dependency demo\n")
+    manifest.write_text(header + "require addon 1.1.0\n")
+    expect("demo -> addon -> demo" in inspect(1), "show cycle through the project")
+    for recipe in ("missing.bspm", "../1.0.0/build.bspm"):
+        newer.write_text(template.replace("build registry build.bspm", f"build registry {recipe}"))
+        expect("package build recipe" in inspect(1), "require a local recipe inside the selected version")
+    newer.write_text(template.replace("1" * 40, "1" * 64))
+    expect("40-digit" in inspect(1), "diagnose unsupported Git object formats")
+    newer.write_text("package addon\n")
+    expect("unsupported package metadata" in inspect(1), "malformed records are hard failures")
+
+
 def assert_semantic_version_resolution(bspm: Path, workspace: Path) -> None:
     consumer, registry, source, source_revision = create_semver_registry_fixture(workspace)
     lock_path = consumer / "bspm.lock"
-    dependencies_path = consumer / "bspm.deps"
+    dependencies_path = consumer / "bspm.manifest"
 
     run([bspm, "update", "-C", consumer])
     lock_contents = lock_path.read_text()
@@ -746,6 +1182,167 @@ def assert_semantic_version_resolution(bspm: Path, workspace: Path) -> None:
         "conflict diagnostics should show the incompatible dependency chain",
     )
     expect(lock_path.read_text() == lock_before_conflict, "failed range resolution should preserve bspm.lock")
+
+
+def commit_fixture(directory: Path) -> str:
+    run(["git", "init", "-q"], cwd=directory)
+    run(["git", "add", "."], cwd=directory)
+    run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+         "commit", "--no-gpg-sign", "-qm", "Local package fixture"], cwd=directory)
+    return run(["git", "rev-parse", "HEAD"], cwd=directory).stdout.strip()
+
+
+def assert_package_publish(bspm: Path, workspace: Path, toolchain: Toolchain, level: Level) -> None:
+    registry = workspace / "publish registry"
+    registry.mkdir()
+    (registry / "registry.bspm").write_text("registry local\nformat 1\n")
+    baseline = registry / "baseline.bspm"
+    baseline.write_bytes(b"\xef\xbb\xbf# Stable pins\r\n")
+    stage = registry / ".bspm.publish.tmp"
+    sources = workspace / "publish mirrors"
+    base = sources / "base"
+    (base / "include").mkdir(parents=True)
+    (base / "include/base.hpp").write_text("int base();\n")
+    (base / "base.cpp").write_text("int base() { return 40; }\n")
+    (base / "bspm.manifest").write_text("format 1\npackage base\nversion 1.2.0\n")
+    (base / "build.bspm").write_text("target base . --lib -o base --source base.cpp --public-include include\n")
+    base_pin = commit_fixture(base)
+    (base / "base.cpp").write_text("#error ignore working tree\n")
+    run([bspm, "publish", "--registry", registry, "--baseline", "--source", "https://example.invalid/base.git",
+         "--source-revision", base_pin], cwd=base)
+    expect(baseline.read_bytes().endswith(b"package base 1.2.0#0\r\n"), "publish the first baseline pin")
+    original = baseline.read_bytes().rstrip() + b"  # keep this"
+    baseline.write_bytes(original)
+
+    source = sources / "math"
+    (source / "include").mkdir(parents=True)
+    (source / "include/math.hpp").write_text("int answer();\n")
+    (source / "math.cpp").write_text("#include <base.hpp>\nint answer() { return base() + 2; }\n")
+    pin = commit_fixture(source)
+    (source / "staged.cpp").write_text("int extra();\n")
+    run(["git", "add", "staged.cpp"], cwd=source)
+    (source / "math.cpp").write_text("#error ignore unstaged edits\n")
+    author = workspace / "publisher"
+    author.mkdir()
+    manifest = author / "bspm.manifest"
+    header = "format 1\npackage math\nversion 2.0.0\n"
+    request = "require base >=1.0.0 <2.0.0\n"
+    manifest.write_text(header + request)
+    recipe = author / "build.bspm"
+    valid = ("project math\r\ntarget math . --lib -o math \\\r\n"
+             "    --source math.cpp --public-include include --depends @base  # keep comment\r\n")
+    recipe.write_bytes(valid.encode())
+    url = "https://example.invalid/math.git"
+    command = [bspm, "publish", author, "--registry", registry, "--source-dir", sources]
+    publish = [*command, "--source", url, "--source-revision", pin]
+    versions = registry / "packages/math"
+
+    def snapshot() -> dict[Path, bytes | None]:
+        return {p: p.read_bytes() if p.is_file() else None for p in registry.rglob("*")}
+
+    baseline.write_bytes(original + b"\r\npackage math 2.0.0#1\r\n")
+    run([*publish, "--baseline"], expected=1)
+    baseline.write_bytes(original)
+    initial = snapshot()
+    preview = run([*publish, "--baseline", "--dry-run"]).stdout
+    expect("Would publish" in preview and "math 2.0.0#0" in preview and "--depends @base" in preview,
+           "preview both the recipe and proposed baseline")
+    expect(snapshot() == initial, "preview must preserve registry contents")
+    for bad in ([bspm, "publish"], command, [*publish, "--force"], [*publish, "--registry", registry],
+                [*publish, "--baseline", "--baseline"], [*publish[:-1], "HEAD"], [*publish[:-1], "0" * 40],
+                [*command, "--source", "http://example.invalid/math", "--source-revision", pin],
+                [*command, "--source", "https://token@example.invalid/math", "--source-revision", pin]):
+        run(bad, expected=1)
+    for bad_recipe in (valid.replace("math.cpp", "../math.cpp"), valid.replace("math.cpp", "staged.cpp"),
+                       valid.replace("math.cpp", "absent.cpp"), valid.replace("include include", "include absent"),
+                       valid.replace("--lib", "--bin"), valid.replace("--lib", "--lib --depends @missing"),
+                       valid.replace("--lib", "--lib --depends base::absent"),
+                       valid.replace("--lib", "--lib --depends math")):
+        recipe.write_bytes(bad_recipe.encode())
+        run([*publish, "--baseline"], expected=1)
+    recipe.write_bytes(valid.encode())
+    for bad_request in ("require missing", "require math", "require base ^3.0.0"):
+        manifest.write_text(header + bad_request + "\n")
+        run([*publish, "--baseline"], expected=1)
+    manifest.write_text(header + request)
+    deps = author / "bspm.deps"
+    deps.write_text("require base\n")
+    run(publish, expected=1)
+    deps.unlink()
+    stage.mkdir()
+    run(publish, expected=1)
+    stage.rmdir()
+    expect(snapshot() == initial, "failed publishes must preserve the registry")
+    (versions / "2.0.0").mkdir(parents=True)
+    run(publish, expected=1)
+    (versions / "2.0.0").rmdir()
+    if os.name != "nt":
+        versions.rmdir()
+        versions.symlink_to(author, target_is_directory=True)
+        run(publish, expected=1)
+        expect(not (author / "2.0.0").exists(), "never follow redirected package directories")
+        versions.unlink()
+    run(publish)
+    entry = versions / "2.0.0"
+    record = (entry / "package.bspm").read_text()
+    expect(baseline.read_bytes() == original, "baseline changes require --baseline")
+    expect(f"source git {url}\nsource-revision {pin}\n" in record, "record the pinned Git source")
+    expect("require base >=1.0.0 <2.0.0" in record, "preserve direct constraints in registry metadata")
+    explicit = valid.encode()
+    expect((entry / "build.bspm").read_bytes() == explicit, "publish exact target edges and preserve comments")
+    expect(recipe.read_bytes() == valid.encode() and not (author / "bspm.lock").exists(), "preserve author files")
+    expect(sorted(p.name for p in entry.iterdir()) == ["build.bspm", "package.bspm"], "metadata only")
+    published = snapshot()
+    run([*publish, "--baseline"], expected=1)
+    run([*publish, "--dry-run"], expected=1)
+    expect(snapshot() == published, "never replace an existing version")
+
+
+    lock = author / "bspm.lock"
+    lock.write_bytes(b"unrelated author lock\n")
+    for version in ("2.1.0", "2.2.0"):
+        manifest.write_text(header.replace("2.0.0", version) + "require base ^1.0.0\n")
+        if version == "2.1.0" and os.name == "nt":
+            baseline.chmod(stat.S_IREAD)
+            try:
+                failure = run([*publish, "--baseline"], expected=1)
+                expect("cannot update baseline" in failure.stdout, "reach replacement after moving the entry")
+                expect(snapshot() == published, "roll back the version if baseline replacement fails")
+            finally:
+                baseline.chmod(stat.S_IWRITE)
+        run([*publish, "--baseline"])
+        line = "math 2.1.0#0" if version == "2.1.0" else "math\t2.2.0#0  # note"
+        expected = original + f"\r\npackage {line}\r\n".encode()
+        expect(baseline.read_bytes() == expected, "append and replace pins without reformatting")
+        expect((versions / version / "build.bspm").read_bytes() == explicit, "preserve explicit recipe edges")
+        if version == "2.1.0":
+            baseline.write_bytes(expected.replace(b"math ", b"math\t").replace(b"#0\r\n", b"#0  # note\r\n"))
+    expect(lock.read_bytes() == b"unrelated author lock\n" and not stage.exists(), "leave no author or staging writes")
+    expect("staged.cpp" in run(["git", "diff", "--cached", "--name-only"], cwd=source).stdout, "preserve Git index")
+
+    if level == "core":
+        return
+    commit_fixture(registry)
+    # Exercise validation of the published URLs entirely against the scratch Git repositories.
+    env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2"}
+    for i, name in enumerate(("base", "math")):
+        env[f"GIT_CONFIG_KEY_{i}"] = f"url.{(sources / name).as_uri()}.insteadOf"
+        env[f"GIT_CONFIG_VALUE_{i}"] = f"https://example.invalid/{name}.git"
+    scratch = workspace / "validation scratch"
+    scratch.mkdir()
+    env.update({key: str(scratch) for key in ("TEMP", "TMP", "TMPDIR")})
+    run([bspm, "package", "validate", entry], env=env)
+    run([bspm, "registry", "validate", registry], env=env)
+    expect(not list(scratch.glob("bspm-validation-*")), "remove validation clones including read-only Git objects")
+    app = workspace / "published consumer"
+    app.mkdir()
+    (app / "bspm.manifest").write_text("format 1\npackage app\nversion 0.1.0\nrequire math 2.0.0#0\n")
+    (app / "main.cpp").write_text('#include <cstdio>\n#include <math.hpp>\nint main() { std::printf("%d\\n", answer()); }\n')
+    run([bspm, "install", app, "--registry", registry, "--offline", "--source-dir", sources,
+         "-c", toolchain.bspm_selector], env=env)
+    run(build_command(bspm, toolchain, app, "--locked", "--offline"), env=env)
+    expect(run([bspm, "run", app]).stdout.strip() == "42", "install and run the published dependency chain")
+    expect(not run(["git", "status", "--porcelain"], cwd=registry).stdout, "validation and install preserve registry")
 
 
 def assert_package_registry_validation(bspm: Path, workspace: Path) -> None:
@@ -866,6 +1463,11 @@ def assert_gcc_header_unit_incremental_build(bspm: Path, workspace: Path, toolch
 
     result = run([bspm, "run", fixture])
     expect(result.stdout.strip() == "header-unit: ok", "the GCC header-unit binary should run")
+    main = fixture / "main.cpp"
+    main.write_text(main.read_text().replace("import <cstdio>;", "#include <cstdio>"))
+    run(build_command(bspm, toolchain, fixture))
+    cache = fixture / "build" / toolchain.profile / "gcm.cache"
+    expect(not list(cache.rglob("cstdio.gcm")), "drop cached header units when imports become includes")
 
 
 def assert_nested_module_binary(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
@@ -883,8 +1485,19 @@ def assert_parallel_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> 
 
     module_fixture = copy_fixture("parallel-modules", workspace)
     run(build_command(bspm, toolchain, module_fixture, "-j", "2"))
+    again = run(build_command(bspm, toolchain, module_fixture, "-j", "1", "-v"))
+    expect("command:" not in again.stdout, "independent parallel modules should be reusable in a serial build")
+    alpha = module_fixture / "alpha.cppm"
+    alpha.write_text(alpha.read_text().replace("20", "21"))
+    changed = run(build_command(bspm, toolchain, module_fixture, "-j", "2", "-v"))
+    expect("up to date: beta.cppm" in changed.stdout and "up to date: main.cpp" not in changed.stdout,
+           "recompile transitive importers and reuse the independent provider")
     module_result = run([bspm, "run", module_fixture])
-    expect(module_result.stdout.strip() == "parallel-modules: 42", "parallel module levels should build and run")
+    expect(module_result.stdout.strip() == "parallel-modules: 43", "parallel module levels should build and run")
+    if toolchain.name == "gcc":
+        alpha.unlink()
+        missing = run(build_command(bspm, toolchain, module_fixture), expected=1)
+        expect("provider is missing" in missing.stdout, "a stale GCM must not supply a removed module")
 
 
 def assert_user_build_options(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
@@ -905,25 +1518,98 @@ def assert_user_build_options(bspm: Path, workspace: Path, toolchain: Toolchain)
     result = run([bspm, "run", fixture])
     expect(result.stdout.strip() == "user-options: 42", "user build options should affect compile and discovery")
 
-    if toolchain.name != "msvc":
-        depfile = fixture / "build" / toolchain.profile / "main.o.d"
-        expect(depfile.is_file(), "non-MSVC builds should write a source dependency file")
+    suffix = ".obj.d" if toolchain.name == "msvc" else ".o.d"
+    depfile = fixture / "build" / toolchain.profile / ("main" + suffix)
+    expect(depfile.is_file(), "each compiler should write a source dependency file")
+    if toolchain.name == "msvc":
+        expect("config.hpp" in depfile.read_text(encoding="utf-8-sig"), "MSVC report should include project headers")
+    incremental_result = run(build_command(bspm, toolchain, fixture, *options, "-v"))
+    expect("up to date: main.cpp" in incremental_result.stdout, "unchanged build should skip main")
 
-        incremental_result = run(build_command(bspm, toolchain, fixture, *options, "-v"))
-        expect("up to date: main.cpp" in incremental_result.stdout, "unchanged header user-options build should skip main")
+    header = fixture / "include" / "config.hpp"
+    header.write_text(header.read_text().replace(" + ", " - "))
+    header_result = run(build_command(bspm, toolchain, fixture, *options, "-v"))
+    expect("up to date: main.cpp" not in header_result.stdout, "same-size header edit should rebuild the source")
+    result = run([bspm, "run", fixture])
+    expect(result.stdout.strip() == "user-options: -18", "header edit should reach the executable")
+    depfile.unlink()
+    run(build_command(bspm, toolchain, fixture, *options))
+    expect(depfile.is_file(), "missing dependency report should be regenerated")
+    depfile.write_text("invalid dependency report\n")
+    run(build_command(bspm, toolchain, fixture, *options))
+    expect("config.hpp" in depfile.read_text(), "replace an unreadable report")
+    state = depfile.parent / ".bspm-state"
+    state.write_text("bspm-state-v1\n")
+    rebuilt = run(build_command(bspm, toolchain, fixture, *options, "-v"))
+    expect("command:" in rebuilt.stdout and state.read_text().startswith("bspm-state-v2\n"),
+           "rebuild and replace an older state schema")
+    saved = header.read_text()
+    header.write_text("#error intentional failure\n")
+    run(build_command(bspm, toolchain, fixture, *options), expected=1)
+    expect(not state.exists(), "failed compile should invalidate previous state")
+    header.write_text(saved)
+    run(build_command(bspm, toolchain, fixture, *options))
+    expect(state.is_file(), "a successful retry should publish fresh state")
 
-        header = fixture / "include" / "config.hpp"
-        header.write_text(header.read_text() + "\n// depfile rebuild check\n")
-        future = time.time() + 2
-        os.utime(header, (future, future))
 
-        header_result = run(build_command(bspm, toolchain, fixture, *options, "-v"))
-        expect(
-            "up to date: main.cpp" not in header_result.stdout,
-            "changing an included header should rebuild the including source",
-        )
-        result = run([bspm, "run", fixture])
-        expect(result.stdout.strip() == "user-options: 42", "header-triggered rebuild should still produce a runnable app")
+def assert_public_flags(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    project = workspace / "public flags"
+    for name in ("api", "adapter", "app"):
+        (project / name).mkdir(parents=True)
+    link = "/DBSPM_LINK" if toolchain.name == "msvc" else "-DBSPM_LINK"
+    config = project / "bspm.build"
+    config.write_text(
+        "project flags\ndefault app\n"
+        "target api api --lib -o api --compile-flag -DPRIVATE_API --link-flag INVALID_PRIVATE_LINK "
+        f"--public-compile-flag -DAPI_LEVEL=1 --public-link-flag {link}=1\n"
+        "target adapter adapter --lib -o adapter --depends api --public-compile-flag -DADAPTER\n"
+        "target app app --bin -o app --depends adapter --depends api\n"
+    )
+    (project / "api/api.cpp").write_text(
+        "#if !defined(PRIVATE_API) || defined(ADAPTER)\n#error bad flag scope\n#endif\n"
+        "int api() { return API_LEVEL; }\n"
+    )
+    obsolete = project / "api/obsolete.cpp"
+    obsolete.write_text("int obsolete() { return 0; }\n")
+    guard = "#if defined(PRIVATE_API) || !defined(ADAPTER)\n#error bad flag scope\n#endif\n"
+    (project / "adapter/adapter.cpp").write_text(guard + "int api(); int adapter() { return api() - API_LEVEL; }\n")
+    (project / "app/main.cpp").write_text(guard + "int adapter(); int main() { return adapter() + API_LEVEL - 1; }\n")
+
+    def commands(*options: str) -> list[str]:
+        output = run(build_command(bspm, toolchain, project, "--project", "-v", *options)).stdout
+        return sorted(line.removeprefix("command: ") for line in output.splitlines() if line.startswith("command: "))
+
+    planned = commands("--dry-run", "-j", "2")
+    run([bspm, "compile-commands", project, "--project", "-c", toolchain.bspm_selector])
+    database = json.loads((project / "compile_commands.json").read_text())
+    expect(len(database) == 4, "one compile command per source")
+    for entry in database:
+        command = entry["command"]
+        expect(command in planned and command.count("-DAPI_LEVEL=1") == 1, "consistent public flags across the diamond")
+        expect(link not in command, "link flags must stay off compiler invocations")
+    expect(sum(link in command for command in planned) == 1, "only the final link uses public linker flags")
+    expect(all("INVALID_PRIVATE_LINK" not in command for command in planned), "archive no private linker flags")
+    expect(commands("-j", "2") == planned, "verbose parallel build should execute the planned commands")
+    run([bspm, "run"], cwd=project)
+    tracked = [path for path in project.rglob("*") if path.is_file() and "build" in path.parts]
+    timestamps = {path: path.stat().st_mtime_ns for path in tracked}
+    expect(not commands("-j", "1"), "serial build should reuse parallel results")
+    expect(all(path.stat().st_mtime_ns == stamp for path, stamp in timestamps.items()),
+           "a no-op should preserve outputs and state")
+    config.write_text(config.read_text().replace("BSPM_LINK=1", "BSPM_LINK=2"))
+    changed = commands()
+    expect(len(changed) == 1 and link + "=2" in changed[0], "public link changes should only relink the consumer")
+    config.write_text(config.read_text().replace("API_LEVEL=1", "API_LEVEL=2"))
+    expect(sum("-DAPI_LEVEL=2" in command for command in commands("-j", "2")) == 4,
+           "public compile change should rebuild provider and consumers")
+    obsolete.unlink()
+    changed = commands()
+    expect(len(changed) == 2 and all("-DAPI_LEVEL" not in command for command in changed),
+           "removing a source should only rebuild its archive and relink")
+    archive = project / "api/build" / toolchain.profile / static_library_name_for(toolchain.name, "api")
+    members = run(["lib", "/list", archive] if toolchain.name == "msvc" else ["ar", "t", archive]).stdout
+    expect("obsolete" not in members and "api.o" in members, "archive should contain only current objects")
+    expect(not commands("-j", "2"), "unchanged parallel build should run no commands")
 
 
 def assert_library_outputs(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
@@ -979,11 +1665,220 @@ def assert_project_build_run_and_clean(bspm: Path, workspace: Path, toolchain: T
     expect(not (fixture / "app" / "build").exists(), "clean all should remove app build dir")
 
 
+def assert_transitive_library_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    registry = workspace / "library-registry"
+    registry.mkdir()
+    (registry / "registry.bspm").write_text("registry libraries\nformat 1\n")
+    (registry / "baseline.bspm").write_text("package api 1.0.0#0\npackage base 1.0.0#0\n")
+    for name, body in (("base", "return 40;"), ("api", "return base() + 2;")):
+        source = workspace / f"{name}-source"
+        (source / "src").mkdir(parents=True)
+        (source / "include").mkdir()
+        (source / "include" / f"{name}.hpp").write_text(f"int {name}();\n")
+        (source / "src" / "package.cpp").write_text(f"#include <base.hpp>\nint {name}() {{ {body} }}\n")
+        write_semver_registry_package(registry, source, commit_fixture(source), name, "1.0.0", [])
+    api = registry / "packages" / "api" / "1.0.0" / "package.bspm"
+    api.write_text(api.read_text() + "dependency base >=1.0.0,<2.0.0\n")
+    commit_fixture(registry)
+
+    app = workspace / "library-consumer"
+    app.mkdir()
+    (app / "main.cpp").write_text('#include <api.hpp>\n#include <cstdio>\nint main() { std::printf("%d\\n", api()); }\n')
+    manifest = app / "bspm.manifest"
+    header = "format 1\npackage consumer\nversion 0.1.0\n"
+    manifest.write_text(header + "require api\n")
+    graph = run([bspm, "resolve", app, "--registry", registry]).stdout
+    expect("dependency base 1.0.0#0" in graph, "legacy recipe should select the transitive package")
+    configured = header + "registry ../library-registry\nrequire api\n"
+    manifest.write_text(configured)
+    resolve = [bspm, "resolve", "-C", app]
+    expect(run(resolve).stdout == graph, "both registry selections should select the same two libraries")
+    lock = app / "bspm.lock"
+    expect(not lock.exists() and not (app / ".bspm").exists(), "metadata resolution must not install")
+    run([bspm, "install", "-C", app])
+    saved = lock.read_bytes()
+    expect(run(resolve).stdout == graph and lock.read_bytes() == saved, "inspect a Git lock without rewriting")
+    run(build_command(bspm, toolchain, app, "--locked"))
+    expect(run([bspm, "run", app]).stdout.strip() == "42", "legacy dependency supplies headers and static link inputs")
+    expect(manifest.read_text() == configured, "keep identity metadata untouched")
+    (registry / "baseline.bspm").write_text("package api 1.0.0#0\n")
+    commit_fixture(registry)
+    expect("registry revision" in run(resolve, expected=1).stdout, "do not silently inspect another revision")
+    expect(lock.read_bytes() == saved, "read-only registry mismatch must preserve existing pins")
+
+
+def assert_import_library_repair(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    if os.name != "nt" or toolchain.name not in ("clang", "msvc"):
+        return
+    registry = workspace / "dll-registry"
+    registry.mkdir()
+    (registry / "registry.bspm").write_text("registry dlls\nformat 1\n")
+    (registry / "baseline.bspm").write_text("package answer 1.0.0#0\n")
+    source = workspace / "dll-source"
+    source.mkdir()
+    (source / "value.cpp").write_text("__declspec(dllexport) int value() { return 42; }\n")
+    write_semver_registry_package(registry, source, commit_fixture(source), "answer", "1.0.0", [])
+    (registry / "packages/answer/1.0.0/build.bspm").write_text(
+        "target core . --shared -o answer --source value.cpp\n")
+    app = workspace / "dll-consumer"
+    app.mkdir()
+    (app / "bspm.manifest").write_text("format 1\npackage demo\nversion 0.1.0\nrequire answer\n")
+    (app / "main.cpp").write_text("__declspec(dllimport) int value();\nint main() { return value() != 42; }\n")
+    install = [bspm, "install", app, "--offline", "--prebuild", "-c", toolchain.bspm_selector]
+    build = build_command(bspm, toolchain, app, "--locked", "--offline")
+    run([*install, "--registry", registry])
+    library, = (app / ".bspm").rglob("answer.lib")
+    for damage in ("missing", "corrupt"):
+        if damage == "missing":
+            library.unlink()
+        else:
+            library.write_bytes(b"broken")
+        result = run(build, expected=1)
+        expect("damaged package installation" in result.stdout, "reject a damaged import library before linking")
+        run([*install, "--locked"])
+        expect(library.is_file() and library.read_bytes() != b"broken", "repair the import library")
+        run(build)
+        run([bspm, "run", app])
+    warm = run([*install, "--locked"])
+    expect("Using installed packages" in warm.stdout, "reuse a complete DLL and import library")
+
+
+def assert_offline_install(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    registry = workspace / "offline registry"
+    registry.mkdir()
+    (registry / "registry.bspm").write_text("registry offline\nformat 1\n")
+    (registry / "baseline.bspm").write_text("package left 1.0.0#0\npackage right 1.0.0#0\n")
+    mirrors = workspace / "local mirrors"
+    # left uses the header but only right references base's symbol. Linking left, base, right fails.
+    for name, body in (("base", "return 40;"), ("left", "return offset;"), ("right", "return base();")):
+        source = mirrors / name
+        (source / "src").mkdir(parents=True)
+        (source / "include").mkdir()
+        header = f"int {name}();\n" + ("constexpr int offset = 2;\n" if name == "base" else "")
+        (source / "include" / f"{name}.hpp").write_text(header)
+        unit = source / "src/package.cpp"
+        unit.write_text(f"#include <base.hpp>\nint {name}() {{ {body} }}\n")
+        run(["git", "init", "-q"], cwd=source)
+        run(["git", "add", "."], cwd=source)
+        run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+             "commit", "--no-gpg-sign", "-qm", "Commit package"], cwd=source)
+        pin = run(["git", "rev-parse", "HEAD"], cwd=source).stdout.strip()
+        unit.write_text("#error staged changes must not be exported\n")
+        run(["git", "add", "."], cwd=source)
+        unit.write_text("#error uncommitted changes must not be exported\n")
+        write_semver_registry_package(registry, source, pin, name, "1.0.0", [])
+        record = registry / "packages" / name / "1.0.0/package.bspm"
+        record.write_text(record.read_text().replace(source.as_posix(), f"https://example.invalid/{name}.git")
+                          + ("dependency base 1.0.0\n" if name != "base" else ""))
+
+    base_recipe = registry / "packages/base/1.0.0/build.bspm"
+    base_recipe.write_text(base_recipe.read_text().rstrip() + " --public-compile-flag -DBASE_API=42\n")
+    app = workspace / "offline app"
+    app.mkdir()
+    manifest = app / "bspm.manifest"
+    manifest.write_text("format 1\npackage demo\nversion 0.1.0\nrequire left\nrequire right\n")
+    (app / "main.cpp").write_text(
+        '#include <left.hpp>\n#include <right.hpp>\n#include <cstdio>\nstatic_assert(BASE_API == 42);\n'
+        'int main() { std::printf("%d\\n", left() + right()); }\n'
+    )
+    env = {**os.environ, "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"}
+    lock = app / "bspm.lock"
+    cache = app / ".bspm"
+    install = [bspm, "install", app, "--offline", "--prebuild", "-c", toolchain.bspm_selector]
+    local = [*install, "--registry", registry, "--source-dir", mirrors]
+    run([*local, "--locked"], expected=1, env=env)
+    miss = run([*install, "--registry", registry], expected=1, env=env)
+    expect("offline" in miss.stdout and "fetch package" not in miss.stdout, "no network fallback on cache miss")
+    record = registry / "packages/base/1.0.0/package.bspm"
+    saved = record.read_bytes()
+    record.write_text("\n".join("source-revision " + "0" * 40 if line.startswith("source-revision ") else line
+                                for line in record.read_text().splitlines()) + "\n")
+    run(local, expected=1, env=env)
+    record.write_bytes(saved)
+    expect(not lock.exists() and not list(cache.rglob("installed.bspm")), "missing commits must not publish state")
+    recipe = registry / "packages/base/1.0.0/build.bspm"
+    valid_recipe = recipe.read_bytes()
+    recipe.write_bytes(valid_recipe.replace(b"src/package.cpp", b"src/missing.cpp"))
+    run(local, expected=1, env=env)
+    expect(not lock.exists() and not list(cache.rglob("installed.bspm")), "failed prebuild must not publish state")
+    recipe.write_bytes(valid_recipe)
+    run(local, env=env)
+    pinned = lock.read_bytes()
+    expect(pinned.startswith(b"format 2\nregistry offline local\n"), "snapshot install creates a format 2 lock")
+    expect("uncommitted" in (mirrors / "base/src/package.cpp").read_text(), "retain local Git changes")
+    expect("staged" in run(["git", "show", ":src/package.cpp"], cwd=mirrors / "base").stdout, "retain the index")
+    archive, = cache.rglob(static_library_name_for(toolchain.name, "base"))
+    modified = archive.stat().st_mtime_ns
+    recipe.write_text(recipe.read_text() + "# drift\n")
+    run([*local, "--locked"], expected=1, env=env)
+    registry.rename(workspace / "unavailable registry")
+    mirrors.rename(workspace / "unavailable mirrors")
+    warm = run([*install, "--locked"], env=env)
+    expect("Using installed packages" in warm.stdout, "warm offline install should verify the completed profile")
+    build = build_command(bspm, toolchain, app, "--offline", "--locked")
+    run(build, env=env)
+    expect(run([bspm, "run", app]).stdout.strip() == "42", "shared static provider must link after both consumers")
+    expect(archive.stat().st_mtime_ns == modified, "warm installs and consumer builds reuse the prebuilt archive")
+    run([*build, "--release"], env=env)
+    expect(len(list(cache.rglob(static_library_name_for(toolchain.name, "base")))) == 2,
+           "build a missing release profile on demand without rebuilding debug")
+    run([*install, "--locked", "--release"], env=env)
+    run([*build, "--release"], env=env)
+    run([bspm, "clean", app])
+    expect(archive.is_file(), "clean should preserve installed profiles")
+    (app / "app").mkdir()
+    (app / "main.cpp").rename(app / "app/main.cpp")
+    (app / "bspm.build").write_text("project demo\ntarget app app --bin -o demo --depends @left --depends @right\n")
+    run([*build, "--project"], env=env)
+    expect(run([bspm, "run"], cwd=app).stdout.strip() == "42", "configured targets select their own dependencies")
+    receipt = archive.parent.parent / "installed.bspm"
+    config = app / "bspm.build"
+    original = config.read_bytes()
+    config.write_text(f"project demo\ndefault app\ncommon -c {toolchain.bspm_selector} --debug\n"
+                      "target app app --bin -o demo --release --depends @left --depends @right\n"
+                      "target other app --bin -o other --depends @left --depends @right\n")
+    run([bspm, "build", "all", "--offline", "--source", "main.cpp", "--bin"], cwd=app, env=env)
+    run([bspm, "compile-commands", "all", "--offline", "--source", "main.cpp", "--bin"], cwd=app, env=env)
+    database = (app / "compile_commands.json").read_text()
+    for mode in ("debug", "release"):
+        expect(f"{toolchain.name}-{mode}-" in database, f"include {mode} package commands")
+    receipt.write_text("format 99\n")
+    config.write_text(config.read_text() + "target independent app --bin -o independent\n")
+    graph = run([bspm, "graph", "independent", "--offline"], cwd=app, env=env)
+    expect("left::" not in graph.stdout, "an unrelated target ignores an unused damaged prebuild")
+    for command in ("build", "graph", "compile-commands"):
+        run([bspm, command, app, "--project", "--offline"], env=env)
+        run([bspm, command, app, "--project", "--offline", "--debug"], expected=1, env=env)
+    expect(run([bspm, "run"], cwd=app).stdout.strip() == "42", "target selects release without CLI overrides")
+    config.write_bytes(original)
+    archive.write_bytes(b"broken archive")
+    run([*build, "--project"], expected=1, env=env)
+    run([*install, "--locked"], env=env)
+    expect(archive.read_bytes() != b"broken archive", "rebuild damaged package outputs on explicit reinstall")
+    run([*build, "--project"], env=env)
+    next(archive.parents[3].glob("inputs/src/**/base.hpp")).write_text("#error edited cache\n")
+    run([*build, "--project"], expected=1, env=env)
+    expect(lock.read_bytes() == pinned, "cache validation must not rewrite the lock")
+
+
 def assert_registry_package_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     fixture = create_registry_package_fixture(workspace)
     install_result = run([bspm, "install", "-C", fixture])
     expect("installed dependencies" in install_result.stdout, "install should resolve dependencies before a build")
     expect((fixture / "bspm.lock").is_file(), "install should create bspm.lock when it is missing")
+    cache = fixture / ".bspm"
+    archive_name = static_library_name_for(toolchain.name, "answer")
+    expect(not list(cache.rglob(archive_name)), "install defaults to source restore")
+    (fixture / "other").mkdir()
+    (fixture / "other/main.cpp").write_text("int main() { return 0; }\n")
+    config = fixture / "bspm.build"
+    config.write_text(config.read_text() + "\ntarget other other --bin -o other\n")
+    run([bspm, "install", "-C", fixture, "--offline", "--locked", "--prebuild", "-c", toolchain.bspm_selector])
+    expect(len(list(cache.rglob(archive_name))) == 1, "prebuild only the requested exported module target")
+    graph = run([bspm, "graph", "other", "--offline"], cwd=fixture)
+    expect("answer::" not in graph.stdout and "answer.cppm" not in graph.stdout, "keep configured scope per target")
+    run([bspm, "compile-commands", "other", "--offline", "-c", toolchain.bspm_selector], cwd=fixture)
+    expect("answer" not in (fixture / "compile_commands.json").read_text(), "unrelated targets inherit no package flags")
     run(build_command(bspm, toolchain, fixture, "--project"))
     incremental_result = run(build_command(bspm, toolchain, fixture, "--project", "-v"))
     expect(
@@ -1026,9 +1921,14 @@ def main() -> int:
 
         assert_cli_basics(bspm, toolchain)
         assert_generated_project_scaffolds(bspm, workspace)
+        assert_package_input_protection(bspm, workspace)
+        assert_manifest_resolution(bspm, workspace)
+        assert_lock_migration(bspm, workspace)
+        assert_git_lock_migration(bspm, workspace, toolchain)
         assert_dry_run_plans(bspm, workspace, toolchain)
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)
+        assert_package_publish(bspm, workspace, toolchain, level)
 
         if level == "full":
             assert_simple_binary(bspm, workspace, toolchain)
@@ -1037,9 +1937,13 @@ def main() -> int:
             assert_nested_module_binary(bspm, workspace, toolchain)
             assert_parallel_build(bspm, workspace, toolchain)
             assert_user_build_options(bspm, workspace, toolchain)
+            assert_public_flags(bspm, workspace, toolchain)
             assert_library_outputs(bspm, workspace, toolchain)
             assert_project_build_run_and_clean(bspm, workspace, toolchain)
             assert_registry_package_build(bspm, workspace, toolchain)
+            assert_transitive_library_build(bspm, workspace, toolchain)
+            assert_offline_install(bspm, workspace, toolchain)
+            assert_import_library_repair(bspm, workspace, toolchain)
 
     print(f"{toolchain.name} {level} smoke tests passed")
     return 0
