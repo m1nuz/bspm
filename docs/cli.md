@@ -27,7 +27,7 @@ Quote paths or constraints containing spaces.
 | `bspm init [dir] [--project]` | Create a folder project, or a configured project with an `app` target |
 | `bspm build [dir\|target\|all] [options]` | Compile and link the selected target and its dependencies |
 | `bspm run [dir\|target] [-v]` | Run an already-built executable |
-| `bspm clean [dir\|target\|all] [-v]` | Remove each selected target's `build/` directory |
+| `bspm clean [dir\|target\|all] [-v]` | Remove all compiler and mode profiles for each selected target |
 | `bspm graph [dir\|target\|all] [options]` | Print discovered targets, sources, modules, and imports |
 | `bspm compile-commands [dir\|target\|all] [options]` | Write `compile_commands.json` without compiling |
 | `bspm doctor [-c <compiler>] [-v]` | Check compiler and linker tool availability |

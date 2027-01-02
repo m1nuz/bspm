@@ -264,6 +264,7 @@ struct Context {
     std::string output_name;
     fs::path source_dir;
     fs::path build_dir;
+    std::string target_subdir;
     fs::path package_output;
     fs::path msvc_dev_cmd;
     std::vector<std::string> user_cxx_flags;
@@ -1886,7 +1887,12 @@ auto sort_units_by_dependency(Context& context) -> bool {
 auto object_path(const Context& context, fs::path source_path) -> fs::path {
     std::error_code ec;
     auto relative_path = fs::relative(source_path, context.source_dir, ec);
-    if (ec) {
+    if (!context.target_subdir.empty() && (ec || relative_path.empty() || *relative_path.begin() == "..")) {
+        // A --source outside the shared folder must not put objects above this profile.
+        Fingerprint id;
+        id.add(source_path.lexically_normal().generic_string());
+        relative_path = fs::path { ".external" } / id.key() / source_path.filename();
+    } else if (ec) {
         relative_path = source_path.filename();
     }
 
@@ -3446,7 +3452,7 @@ static auto find_app_file(const Context& context) -> fs::path {
 
     // A build may override the compiler or mode. Keep the whole output path
     // relative to each profile so a namesake in another subdirectory cannot win.
-    const auto build_root = context.source_dir / "build";
+    const auto build_root = context.build_dir.parent_path();
     fs::path newest_path;
     fs::file_time_type newest_time {};
     for (const auto* compiler : { GCCCompilerTag, ClangCompilerTag, MSVCCompilerTag }) {
@@ -3482,7 +3488,7 @@ auto run_command(Context& context, fs::path dir, std::string_view target_name = 
     }
 
     auto app_file = find_app_file(context);
-    const auto build_root = context.source_dir / "build";
+    const auto build_root = context.build_dir.parent_path();
     if (app_file.empty() && target_name.empty()) {
         // Plain folders have no configuration recording the output chosen with -o.
         app_file = newest_folder_output(build_root, is_file_executable);
@@ -3530,24 +3536,33 @@ auto clean_command(Context& context, fs::path dir) -> bool {
     configure_target_paths(context, search_path);
 
     const auto build_root = context.source_dir / "build";
-    const auto normalized_source = fs::absolute(context.source_dir).lexically_normal();
-    const auto normalized_build_root = fs::absolute(build_root).lexically_normal();
-    if (normalized_build_root.parent_path() != normalized_source || normalized_build_root.filename() != "build") {
-        std::println("Error: refusing to remove unexpected build directory '{}'", normalized_build_root.string());
+    const auto selected = context.build_dir.parent_path();
+    const bool shared = !context.target_subdir.empty();
+    std::error_code ec;
+    const auto root_type = fs::symlink_status(build_root, ec).type();
+    if (root_type == fs::file_type::not_found) {
+        return true;
+    }
+    // A shared target owns one direct child. Never follow a build/ symlink to delete it.
+    const bool expected = shared
+        ? root_type == fs::file_type::directory && selected.parent_path() == build_root
+            && selected.filename() == context.target_subdir
+        : selected == build_root;
+    if (!expected || ec) {
+        std::println("Error: refusing to remove unexpected build directory '{}'", selected.string());
         return false;
     }
 
-    std::error_code ec;
-    if (fs::exists(normalized_build_root, ec)) {
-        fs::remove_all(normalized_build_root, ec);
-        if (ec) {
-            std::println("Error: couldn't remove '{}': {}", normalized_build_root.string(), ec.message());
-            return false;
-        }
-
-        if (context.verbose) {
-            std::println("remove entry: {}", normalized_build_root.string());
-        }
+    const auto removed = fs::remove_all(selected, ec);
+    if (ec) {
+        std::println("Error: couldn't remove '{}': {}", selected.string(), ec.message());
+        return false;
+    }
+    if (removed && context.verbose) {
+        std::println("remove entry: {}", selected.string());
+    }
+    if (shared && removed && fs::is_empty(build_root, ec)) {
+        fs::remove(build_root, ec);
     }
 
     return true;
@@ -3739,7 +3754,11 @@ auto build_mode_name(const Context& context) -> std::string_view {
 
 auto configure_target_paths(Context& context, const fs::path& source_dir) -> void {
     context.source_dir = fs::absolute(source_dir);
-    context.build_dir = !context.package_output.empty() ? context.package_output : context.source_dir / "build"
+    auto root = context.source_dir / "build";
+    if (!context.target_subdir.empty()) {
+        root /= context.target_subdir;
+    }
+    context.build_dir = !context.package_output.empty() ? context.package_output : root
         / (std::string { compiler_build_name(context) } + "-" + std::string { build_mode_name(context) });
 }
 
@@ -6656,6 +6675,29 @@ auto build_option_views(const std::vector<std::string>& options) -> std::vector<
     return views;
 }
 
+auto shared_target_subdir(const ProjectConfig& project, const TargetConfig& target) -> std::string {
+    // Check all local declarations, even when building or cleaning just one target.
+    const auto source = project.root / target.path;
+    const bool shared = std::ranges::any_of(project.targets, [&](const TargetConfig& other) {
+        std::error_code ec;
+        return !other.package && other.name != target.name && fs::equivalent(source, project.root / other.path, ec);
+    });
+    if (!shared) {
+        return {};
+    }
+
+    // Keep one safe path component, distinct even on case-insensitive filesystems.
+    std::string subdir = "target-";
+    for (const unsigned char ch : target.name) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
+            subdir += static_cast<char>(ch);
+        } else {
+            subdir += std::format("~{:02x}", ch);
+        }
+    }
+    return subdir;
+}
+
 auto create_target_context(const ProjectConfig& project, const TargetConfig& target,
     std::span<const std::string_view> cli_options, Context& context) -> bool {
 #if defined(_WIN32) || defined(_WIN64)
@@ -6680,9 +6722,14 @@ auto create_target_context(const ProjectConfig& project, const TargetConfig& tar
         PackageFingerprint id;
         id.add(target.name);
         context.package_output = project.package_cache / "out" / package_profile(context) / id.key();
+    } else if (!target.package) {
+        context.target_subdir = shared_target_subdir(project, target);
+    }
+    if (!context.package_output.empty() || !context.target_subdir.empty()) {
         const fs::path output = fs::path { context.output_name }.lexically_normal();
         if (output.has_root_path() || output.empty() || *output.begin() == "..") {
-            std::println("Error: package '{}' output must stay in its build directory", target.name);
+            std::println("Error: {} '{}' output must stay in its build directory",
+                target.package ? "package" : "target", target.name);
             return false;
         }
     }

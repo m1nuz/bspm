@@ -7,6 +7,7 @@
 - [Create a configured project](#create-a-configured-project)
 - [Define targets](#define-targets)
 - [Select targets](#select-targets)
+- [Share a source folder](#share-a-source-folder)
 - [Configuration syntax](#configuration-syntax)
 - [Target dependencies](#target-dependencies)
 - [Public include directories](#public-include-directories)
@@ -86,8 +87,8 @@ bspm clean all
 ```
 
 Bare `build`, `run`, and `clean` select the default target. `build app` also
-builds its dependencies; `clean app` removes only that target's `build/`
-directory. Use `clean all` to clean every configured target.
+builds its dependencies. `clean app` removes only that target's profiles.
+Use `clean all` to clean every configured target.
 
 From outside the project, select its default target with `--project`:
 
@@ -100,6 +101,30 @@ bspm compile-commands examples/project-config --project
 For `run`, `clean`, a named target, or `all`, change into the project root.
 Passing a directory to `build` without `--project` treats it as a folder
 target rather than loading that directory's target configuration.
+
+## Share a source folder
+
+Two programs can use the same folder and keep the default executable name.
+Use `--source` to select each program's entry point.
+
+```text
+project demo
+default second
+target first app --bin --source first.cpp
+target second app --bin --source second.cpp
+```
+
+With GCC in debug mode, the two programs go in
+`app/build/target-first/gcc-debug/` and `app/build/target-second/gcc-debug/`.
+After `bspm build all`, you can run `bspm clean first` and still launch
+`second` with `bspm run`. Use target names here. Passing the folder path
+to `bspm clean app` cleans the entire folder's `build/` tree.
+
+Run `bspm graph all` to see the exact directories. BSPM encodes uppercase
+letters and special characters in target directory names. Keep `-o` paths
+inside the profile directory. Rebuild after adding a second target to a
+folder or upgrading a project that already shared one. Check any scripts
+or generators that use the old profile paths.
 
 ## Configuration syntax
 

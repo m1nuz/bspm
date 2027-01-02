@@ -1659,6 +1659,30 @@ def assert_library_outputs(bspm: Path, workspace: Path, toolchain: Toolchain) ->
     )
 
 
+def assert_shared_target_paths(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    project = workspace / "shared paths"
+    source = project / "lib/src"
+    source.mkdir(parents=True)
+    (project / "helper.cpp").write_text("int helper() { return 42; }\n")
+    (project / "bspm.build").write_text(
+        f"common -c {toolchain.bspm_selector} --source ../../helper.cpp\n"
+        "target Demo lib/src --lib -o helper\n"
+        "target demo lib/src --lib -o helper\n"
+    )
+    run([bspm, "compile-commands", "all"], cwd=project)
+    entries = json.loads((project / "compile_commands.json").read_text())
+    profiles = {Path(e["directory"]).resolve() for e in entries}
+    expect(len(profiles) == 2, "case-sensitive target names need distinct profile paths on every host")
+    for entry in entries:
+        profile = Path(entry["directory"]).resolve()
+        expect(profile in Path(entry["output"]).resolve().parents, "external source objects stay inside each profile")
+    graph = run([bspm, "graph", "all"], cwd=project)
+    planned = {Path(line[7:]).resolve() for line in graph.stdout.splitlines() if line.startswith("build: ")}
+    expect(planned == profiles, "graph and compiler database agree on target directories")
+    rejected = run([bspm, "build", "demo", "-o", "../outside", "--dry-run"], cwd=project, expected=1)
+    expect("must stay in its build directory" in rejected.stdout, "shared targets cannot escape their profiles")
+
+
 def assert_run_target_selection(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     project = workspace / "run targets"
     app = project / "app"
@@ -1679,10 +1703,13 @@ def assert_run_target_selection(bspm: Path, workspace: Path, toolchain: Toolchai
                "a missing target must never launch the other executable")
 
     # A tool with the right filename in a different directory is still the wrong program.
-    profile = app / "build" / toolchain.profile
-    (profile / "tools").mkdir()
+    run([bspm, "compile-commands", "all", "-c", toolchain.bspm_selector], cwd=project)
+    entries = json.loads((project / "compile_commands.json").read_text())
+    profiles = {Path(entry["file"]).stem: Path(entry["directory"]) for entry in entries}
+    tools = profiles["second"] / "tools"
+    tools.mkdir(parents=True)
     suffix = toolchain.executable_suffix
-    shutil.copy2(profile / f"first{suffix}", profile / "tools" / f"second{suffix}")
+    shutil.copy2(profiles["first"] / f"first{suffix}", tools / f"second{suffix}")
     missing = run([bspm, "run", "second"], cwd=project, expected=1)
     expect("bspm build second" in missing.stdout, "match the full output path within each profile")
 
@@ -1691,10 +1718,59 @@ def assert_run_target_selection(bspm: Path, workspace: Path, toolchain: Toolchai
         result = run([bspm, "run", *args], cwd=project)
         expect(result.stdout.strip() == name, f"run the requested program {name}")
 
+    run([bspm, "clean", "first"], cwd=project)
+    run([bspm, "run", "first"], cwd=project, expected=1)
+    expect(run([bspm, "run"], cwd=project).stdout.strip() == "second", "clean only first across profiles")
+    run([bspm, "clean", "all"], cwd=project)
+    expect(not (app / "build").exists(), "clean all should remove both targets' profiles")
+
     folder = copy_fixture("simple-bin", workspace, suffix="-custom-output")
     run(build_command(bspm, toolchain, folder, "--output", "bin/custom"))
     result = run([bspm, "run", folder])
     expect(result.stdout.strip() == "simple-bin: ok", "preserve folder output overrides")
+
+
+def assert_shared_source_targets(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    project = workspace / "shared sources"
+    app = project / "app"
+    app.mkdir(parents=True)
+    (app / "main.cpp").write_text(
+        '#include <cstdio>\nint main() { std::puts(WHICH == 1 ? "first" : "second"); }\n'
+    )
+    (project / "bspm.build").write_text(
+        f"project demo\ndefault second\ncommon -c {toolchain.bspm_selector}\n"
+        "target first app --bin --define WHICH=1\n"
+        "target second ./app/. --bin --define WHICH=2\n"
+    )
+    for order in (("first", "second"), ("second", "first")):
+        for name in order:
+            run([bspm, "build", name], cwd=project)
+        for name in order:
+            result = run([bspm, "run", name], cwd=project)
+            expect(result.stdout.strip() == name, f"{name} keeps its own default executable after building {order}")
+        run([bspm, "clean", "all"], cwd=project)
+
+    run([bspm, "build", "all"], cwd=project)
+    run([bspm, "compile-commands", "all"], cwd=project)
+    entries = json.loads((project / "compile_commands.json").read_text())
+    expect(len(entries) == 2, "each target compiles the same source once")
+    objects = {Path(entry["output"]).resolve() for entry in entries}
+    profiles = {Path(entry["directory"]).resolve() for entry in entries}
+    expect(len(objects) == 2 and all(path.is_file() for path in objects), "distinct real objects for one source")
+    expect(len(profiles) == 2 and all((path / ".bspm-state").is_file() for path in profiles),
+           "each target has its own incremental state")
+    unchanged = run([bspm, "build", "all", "-v"], cwd=project)
+    expect("command:" not in unchanged.stdout, "unchanged siblings should skip compiling and linking")
+
+    second = next(Path(e["directory"]) for e in entries if "WHICH=2" in e["command"])
+    stamps = {p: p.stat().st_mtime_ns for p in second.rglob("*") if p.is_file()}
+    run([bspm, "build", "first", "--define", "EXTRA=1"], cwd=project)
+    expect(all(p.stat().st_mtime_ns == stamp for p, stamp in stamps.items()), "rebuild leaves sibling files intact")
+    run([bspm, "clean", "first"], cwd=project)
+    expect(run([bspm, "run"], cwd=project).stdout.strip() == "second", "default target survives sibling cleanup")
+    run([bspm, "run", "first"], cwd=project, expected=1)
+    run([bspm, "clean", "all"], cwd=project)
+    expect(not (app / "build").exists(), "clean all removes the last shared build directory")
 
 
 def assert_project_build_run_and_clean(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
@@ -1993,6 +2069,7 @@ def main() -> int:
         assert_lock_migration(bspm, workspace)
         assert_git_lock_migration(bspm, workspace, toolchain)
         assert_dry_run_plans(bspm, workspace, toolchain)
+        assert_shared_target_paths(bspm, workspace, toolchain)
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)
         assert_package_publish(bspm, workspace, toolchain, level)
@@ -2008,6 +2085,7 @@ def main() -> int:
             assert_public_flags(bspm, workspace, toolchain)
             assert_library_outputs(bspm, workspace, toolchain)
             assert_run_target_selection(bspm, workspace, toolchain)
+            assert_shared_source_targets(bspm, workspace, toolchain)
             assert_project_build_run_and_clean(bspm, workspace, toolchain)
             assert_registry_package_build(bspm, workspace, toolchain)
             assert_transitive_library_build(bspm, workspace, toolchain)

@@ -236,12 +236,13 @@ Remove generated build outputs:
 bspm clean hello
 ```
 
-`clean` removes the target's entire `build/` directory, including all compiler
-and mode profiles. Package caches under `.bspm/` are retained.
+`clean` removes all compiler and mode profiles for the selected target.
+For a plain folder it removes the entire `build/` directory. Package
+caches under `.bspm/` are retained.
 
 ## Build outputs and incremental rebuilds
 
-Each target keeps its generated files under its own build directory:
+Plain folders and targets with a source directory of their own use this layout.
 
 ```text
 hello/build/
@@ -251,6 +252,8 @@ hello/build/
 └── msvc-debug/
 ```
 
+[Targets sharing a source folder](projects.md#share-a-source-folder) each
+get a subdirectory under `build/`, such as `build/target-first/gcc-debug/`.
 Each profile keeps a `.bspm-state` file. GCC and Clang write Make
 dependency files and MSVC writes JSON with `/sourceDependencies`.
 Each source has its own `.d` report, including during parallel builds.
