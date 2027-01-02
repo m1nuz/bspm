@@ -8,6 +8,7 @@
 - [Use packages in configured projects](#use-packages-in-configured-projects)
 - [Use a header-only package](#use-a-header-only-package)
 - [Share fmt with spdlog](#share-fmt-with-spdlog)
+- [Run a Catch2 test](#run-a-catch2-test)
 - [Declare requirements and version constraints](#declare-requirements-and-version-constraints)
 - [Choose a registry](#choose-a-registry)
 - [Inspect a solution without installing](#inspect-a-solution-without-installing)
@@ -127,6 +128,51 @@ Expect `registry-spdlog: 42`. The app pins `fmt 12.2.0#0`, which
 satisfies the recipe's `^12.2.0` constraint. Look for a single
 `package fmt` entry in `bspm.lock`. The recipe exports its external
 fmt settings to consumers, so the app needs no extra compiler flags.
+
+## Run a Catch2 test
+
+Use [BSPM 699bc9d](https://github.com/m1nuz/bspm/commit/699bc9d5f2d086694d75218382c28cb2b7b91c4b)
+or later for `bspm test`. The public registry provides
+[`catch2 3.16.1#0`](https://github.com/m1nuz/bspm-registry/tree/e32ef7387e3c0193d1fb9924bcf8ee545ecfdbaf/packages/catch2/3.16.1).
+Start with a copy of
+[`examples/tests`](../examples/tests) and keep its plain C++ test.
+Create `bspm.manifest` in the copy.
+
+```text
+format 1
+package arithmetic
+version 0.1.0
+require catch2
+```
+
+Append a second executable to `bspm.build`. Only this target links Catch2.
+
+```text
+target catch-tests checks --test --depends math --depends @catch2
+```
+
+Create `checks/add.cpp`. The package provides the combined header and
+the test program's `main` function.
+
+```cpp
+#include <catch_amalgamated.hpp>
+#include "math.hpp"
+
+TEST_CASE("adding a negative number") {
+    REQUIRE(add(45, -3) == 42);
+}
+```
+
+From the project copy, install Catch2 once and run the tests offline.
+
+```console
+bspm install
+bspm test --locked --offline
+bspm test catch-tests --locked --offline
+```
+
+The first [test run](projects.md#run-tests) should report two passing
+executables. The second should run only `catch-tests`.
 
 ## Declare requirements and version constraints
 
