@@ -248,7 +248,7 @@ struct PublicFlags {
 struct Context {
     PublicFlags public_flags;
 
-    static constexpr std::string_view version { "0.1.0" };
+    static constexpr std::string_view version { "0.1.1" };
     static constexpr std::string_view name { "bspm" };
 
     using Value = std::variant<uint64_t, double, std::string_view>;

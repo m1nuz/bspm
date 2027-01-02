@@ -4,8 +4,8 @@
 
 An experimental, single-file tool for building C++ projects with modules.
 
-Build BSPM from [`bspm.cpp`](bspm.cpp) with a C++23 compiler or install
-a release binary when available. Build a folder directly, add an optional
+Install a [release binary](#install-a-release-binary) or build BSPM from
+[`bspm.cpp`](bspm.cpp) with a C++23 compiler. Build a folder directly, add an optional
 `bspm.build` file for multiple targets, or consume registry packages with
 [`bspm.manifest`](docs/packages.md).
 
@@ -34,10 +34,16 @@ a release binary when available. Build a folder directly, add an optional
 
 ## Install a release binary
 
-**0.1.0 ships as source only.** For a [release](https://github.com/m1nuz/bspm/releases)
-with binaries, download the archive for your platform and its matching
-`.sha256` file into the same directory. Run the commands there, replacing
-the example version `0.1.1` with the release tag.
+On the [releases page](https://github.com/m1nuz/bspm/releases), open
+**Assets** for the version you want. Download both files for your platform
+into the same directory and run the commands below from there.
+
+| Platform | Archive | SHA-256 checksum |
+| --- | --- | --- |
+| Windows x86-64 | `bspm-0.1.1-windows-x86_64.zip` | `bspm-0.1.1-windows-x86_64.zip.sha256` |
+| Linux x86-64 | `bspm-0.1.1-linux-x86_64.tar.gz` | `bspm-0.1.1-linux-x86_64.tar.gz.sha256` |
+
+For a later release, replace `0.1.1` with its tag. Version 0.1.0 ships as source only.
 
 Each archive contains BSPM and its license. Install a C++ compiler and
 build tools for your projects, plus Git to fetch registry packages.

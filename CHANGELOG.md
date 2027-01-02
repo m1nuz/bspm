@@ -1,9 +1,21 @@
-## Unreleased
+## [0.1.1] - Downloadable binaries and portable starter projects
+
+Install the [Windows or Linux x86-64 binary](README.md#install-a-release-binary)
+and verify its checksum before extracting it. You still need a C++ compiler
+to build projects. Run `bspm version` to confirm `bspm 0.1.1`, then try
+the [quick start](README.md#quick-start).
+
+### Upgrading from 0.1.0
+
+Existing manifests and lockfiles need no changes. If an older starter
+fails on `import <print>;`, replace it with `#include <print>` or use
+`#include <iostream>` and `std::cout` like the new starter. Running
+`bspm init` again preserves existing source files.
 
 ### Added
-- Build Windows and Linux x86-64 CLI archives with SHA-256 checksums.
-  Test both [downloads](README.md#install-a-release-binary) on fresh
-  runners before attaching them to a published GitHub release.
+- Windows ZIP and Linux tar.gz archives include the CLI and license.
+  Each archive has a separate SHA-256 checksum. CI tests both downloads
+  on fresh runners before attaching them to a published GitHub release.
 - Run [`bspm doctor -v`](docs/usage.md#troubleshoot-compiler-errors) to
   see the compiler version and check standard library module sources.
   Build failures now identify missing tools and suggest fixes for
@@ -13,7 +25,7 @@
 
 ### Fixed
 - Both `bspm init` layouts now print `Hello, world!` without requiring
-  header units. Existing source files are preserved on reinitialization.
+  header units.
 
 ## [0.1.0] - First public preview
 
