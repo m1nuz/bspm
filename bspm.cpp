@@ -1554,7 +1554,7 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("Usage:");
         std::println("\t{} {} [dir|target] [-v]", context.name, RunTag);
         std::println("");
-        std::println("Run the executable produced for [dir].");
+        std::println("Run an existing executable for a folder or the selected project target.");
         return;
     }
 
@@ -3390,13 +3390,14 @@ auto build_command(Context& context, fs::path dir, bool rebuild = false) -> bool
     return save_build_state(context);
 }
 
-static bool is_file_executable(std::string_view filename) {
+static bool is_file_executable(const fs::path& path) {
 #if defined(_WIN32) || defined(_WIN64)
-    const auto extension = fs::path { filename }.extension().string();
+    const auto extension = path.extension().string();
     return extension == ".exe" || extension == ".bat" || extension == ".cmd" || extension == ".com";
 #else
-    std::filesystem::file_status status = std::filesystem::status(filename);
-    return (status.permissions() & std::filesystem::perms::owner_exec) != std::filesystem::perms::none;
+    std::error_code ec;
+    const auto permissions = fs::status(path, ec).permissions();
+    return !ec && (permissions & fs::perms::owner_exec) != fs::perms::none;
 #endif
 }
 
@@ -3406,7 +3407,7 @@ static bool is_library_file(const fs::path& path) {
         || extension == ".dylib";
 }
 
-static auto newest_executable_in(const fs::path& root, std::string_view preferred_name = {}) -> fs::path {
+static auto newest_folder_output(const fs::path& root, auto matches) -> fs::path {
     std::error_code ec;
     if (!fs::exists(root, ec)) {
         return {};
@@ -3418,45 +3419,7 @@ static auto newest_executable_in(const fs::path& root, std::string_view preferre
     for (fs::recursive_directory_iterator it { root, fs::directory_options::skip_permission_denied, ec }, end;
         !ec && it != end; it.increment(ec)) {
         std::error_code entry_ec;
-        if (!it->is_regular_file(entry_ec)) {
-            continue;
-        }
-
-        if (!preferred_name.empty() && it->path().filename().string() != preferred_name) {
-            continue;
-        }
-
-        if (!is_file_executable(it->path().string())) {
-            continue;
-        }
-
-        auto modified_at = it->last_write_time(entry_ec);
-        if (entry_ec) {
-            continue;
-        }
-
-        if (newest_path.empty() || modified_at > newest_time) {
-            newest_path = it->path();
-            newest_time = modified_at;
-        }
-    }
-
-    return newest_path;
-}
-
-static auto newest_library_in(const fs::path& root) -> fs::path {
-    std::error_code ec;
-    if (!fs::exists(root, ec)) {
-        return {};
-    }
-
-    fs::path newest_path;
-    fs::file_time_type newest_time {};
-
-    for (fs::recursive_directory_iterator it { root, fs::directory_options::skip_permission_denied, ec }, end;
-        !ec && it != end; it.increment(ec)) {
-        std::error_code entry_ec;
-        if (!it->is_regular_file(entry_ec) || !is_library_file(it->path())) {
+        if (!it->is_regular_file(entry_ec) || !matches(it->path())) {
             continue;
         }
 
@@ -3475,21 +3438,34 @@ static auto newest_library_in(const fs::path& root) -> fs::path {
 }
 
 static auto find_app_file(const Context& context) -> fs::path {
-    auto output_path = context.build_dir / context.output_name;
-    if (fs::is_regular_file(output_path) && is_file_executable(output_path.string())) {
+    const auto output_path = context.build_dir / context.output_name;
+    std::error_code ec;
+    if (fs::is_regular_file(output_path, ec) && is_file_executable(output_path)) {
         return output_path;
     }
 
+    // A build may override the compiler or mode. Keep the whole output path
+    // relative to each profile so a namesake in another subdirectory cannot win.
     const auto build_root = context.source_dir / "build";
-    auto matching_output = newest_executable_in(build_root, context.output_name);
-    if (!matching_output.empty()) {
-        return matching_output;
+    fs::path newest_path;
+    fs::file_time_type newest_time {};
+    for (const auto* compiler : { GCCCompilerTag, ClangCompilerTag, MSVCCompilerTag }) {
+        for (const auto* mode : { "debug", "release" }) {
+            const auto candidate = build_root / std::format("{}-{}", compiler, mode) / context.output_name;
+            if (!fs::is_regular_file(candidate, ec) || !is_file_executable(candidate)) {
+                continue;
+            }
+            const auto modified_at = fs::last_write_time(candidate, ec);
+            if (!ec && (newest_path.empty() || modified_at > newest_time)) {
+                newest_path = candidate;
+                newest_time = modified_at;
+            }
+        }
     }
-
-    return newest_executable_in(build_root);
+    return newest_path;
 }
 
-auto run_command(Context& context, fs::path dir) -> bool {
+auto run_command(Context& context, fs::path dir, std::string_view target_name = {}) -> bool {
     dir = !dir.empty() ? dir : ".";
 
     auto search_path = fs::absolute(dir);
@@ -3506,14 +3482,20 @@ auto run_command(Context& context, fs::path dir) -> bool {
     }
 
     auto app_file = find_app_file(context);
-    if (app_file.empty() || !fs::exists(app_file)) {
-        const auto library_file = newest_library_in(context.source_dir / "build");
-        if (!library_file.empty()) {
+    const auto build_root = context.source_dir / "build";
+    if (app_file.empty() && target_name.empty()) {
+        // Plain folders have no configuration recording the output chosen with -o.
+        app_file = newest_folder_output(build_root, is_file_executable);
+    }
+    if (app_file.empty()) {
+        if (!target_name.empty()) {
+            std::println("Error: executable '{}' for target '{}' not found. Run 'bspm build {}'.",
+                context.output_name, target_name, quote_arg(target_name));
+        } else if (!newest_folder_output(build_root, is_library_file).empty()) {
             std::println("Error: '{}' produces a library, not a runnable executable", dir.string());
-            return false;
+        } else {
+            std::println("Error: couldn't run from '{}'", dir.string());
         }
-
-        std::println("Error: couldn't run from '{}'", dir.string());
         return false;
     }
 
@@ -7169,7 +7151,7 @@ auto run_project_target(const ProjectConfig& project, std::string_view target_na
         return false;
     }
 
-    return run_command(target_context, project.root / target->path);
+    return run_command(target_context, project.root / target->path, target->name);
 }
 
 auto clean_project_targets(const ProjectConfig& project, std::span<const std::string_view> target_names, bool verbose)

@@ -215,9 +215,20 @@ bspm run hello
 bspm run hello -v
 ```
 
-`run` launches an existing executable; it does not rebuild sources. Libraries
-are not runnable. Use the executable's path directly if you need to choose a
-specific build profile or pass application arguments.
+`run` launches an existing executable without rebuilding it. Libraries
+are not runnable.
+
+In a configured project, `bspm run app` looks for the output declared by
+`app` in `bspm.build`. Bare `bspm run` uses the default target. BSPM checks
+the configured profile first, then looks for the same output path in other
+compiler and mode profiles. If several match, it uses the most recently
+modified one. If the output is missing, the command exits with an error
+and suggests the build command for that target.
+
+For a plain folder, BSPM looks for the default executable first. If it
+is missing, BSPM uses the newest executable under `build/` so that
+`bspm build hello -o demo` followed by `bspm run hello` works. Launch an
+executable directly to select a specific profile or pass program arguments.
 
 Remove generated build outputs:
 

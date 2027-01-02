@@ -1659,6 +1659,44 @@ def assert_library_outputs(bspm: Path, workspace: Path, toolchain: Toolchain) ->
     )
 
 
+def assert_run_target_selection(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    project = workspace / "run targets"
+    app = project / "app"
+    app.mkdir(parents=True)
+    for name in ("first", "second"):
+        (app / f"{name}.cpp").write_text(f'#include <cstdio>\nint main() {{ std::puts("{name}"); }}\n')
+    (project / "bspm.build").write_text(
+        "project demo\ndefault second\n"
+        "target first app --bin --source first.cpp -o first\n"
+        "target second app --bin --source second.cpp -o second\n"
+    )
+
+    run(build_command(bspm, toolchain, "first"), cwd=project)
+    for args in (["second", "-v"], []):
+        missing = run([bspm, "run", *args], cwd=project, expected=1)
+        expect("bspm build second" in missing.stdout, "suggest building the missing target")
+        expect("first" not in missing.stdout.splitlines() and "command:" not in missing.stdout,
+               "a missing target must never launch the other executable")
+
+    # A tool with the right filename in a different directory is still the wrong program.
+    profile = app / "build" / toolchain.profile
+    (profile / "tools").mkdir()
+    suffix = toolchain.executable_suffix
+    shutil.copy2(profile / f"first{suffix}", profile / "tools" / f"second{suffix}")
+    missing = run([bspm, "run", "second"], cwd=project, expected=1)
+    expect("bspm build second" in missing.stdout, "match the full output path within each profile")
+
+    run(build_command(bspm, toolchain, "all", "--release"), cwd=project)
+    for args, name in ((["first"], "first"), (["second"], "second"), ([], "second")):
+        result = run([bspm, "run", *args], cwd=project)
+        expect(result.stdout.strip() == name, f"run the requested program {name}")
+
+    folder = copy_fixture("simple-bin", workspace, suffix="-custom-output")
+    run(build_command(bspm, toolchain, folder, "--output", "bin/custom"))
+    result = run([bspm, "run", folder])
+    expect(result.stdout.strip() == "simple-bin: ok", "preserve folder output overrides")
+
+
 def assert_project_build_run_and_clean(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     fixture = copy_fixture("project-config", workspace)
     run(build_command(bspm, toolchain, fixture, "--project"))
@@ -1969,6 +2007,7 @@ def main() -> int:
             assert_user_build_options(bspm, workspace, toolchain)
             assert_public_flags(bspm, workspace, toolchain)
             assert_library_outputs(bspm, workspace, toolchain)
+            assert_run_target_selection(bspm, workspace, toolchain)
             assert_project_build_run_and_clean(bspm, workspace, toolchain)
             assert_registry_package_build(bspm, workspace, toolchain)
             assert_transitive_library_build(bspm, workspace, toolchain)
