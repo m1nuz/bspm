@@ -111,13 +111,13 @@ receipt without creating an empty archive.
 ## Share fmt with spdlog
 
 The [logging example](../examples/registry-spdlog) uses `fmt` directly
-and through `spdlog`. It needs a registry checkout containing the
-candidate `spdlog 1.17.0#0` recipe. From the BSPM repository, use a
-committed test registry at `../bspm-registry`.
+and through `spdlog`. From the BSPM checkout, install `spdlog 1.17.0#0`
+from the public registry, then build offline. For MSVC, use a
+[source build](../README.md#build-from-source) with the
+[UTF-8 default](usage.md#choose-a-compiler-and-build-mode) added after 0.1.1.
 
 ```console
-bspm lock -C examples/registry-spdlog --registry ../bspm-registry
-bspm install -C examples/registry-spdlog --locked --registry ../bspm-registry
+bspm install -C examples/registry-spdlog
 bspm build examples/registry-spdlog --project --locked --offline
 cd examples/registry-spdlog
 bspm run
