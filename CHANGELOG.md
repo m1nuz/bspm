@@ -1,6 +1,7 @@
 ## Unreleased
 
 ### Added
+- An opt-in `--fmt-consumer` smoke test that builds and runs the locked fmt example in the Ubuntu GCC and Clang jobs.
 - A single `bspm.manifest` with package identity, version, optional registry and `require` entries.
 - [Migration instructions](docs/packages.md#check-project-compatibility) for retired `bspm.deps` files and older manifests.
 - Deterministic `bspm.lock` generation that pins the registry commit, package recipe revisions, and source commits.
@@ -27,6 +28,7 @@
 - Offline smoke coverage for registry resolution, source checkout, packaged C++ modules, public includes, compilation databases, and linking.
 
 ### Fixed
+- Stopped passing `-fmodules` to ordinary GCC targets so GCC 14 can build the fmt consumer.
 - Kept source extensions in object and dependency filenames so `part.cc` and `part.cpp` can build together, including in published libraries.
 - Isolated the outputs and incremental state of targets sharing a source folder. Cleaning one target preserves its siblings.
 - Fixed `run` launching another program when the executable for a named or default target was missing.

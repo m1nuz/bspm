@@ -37,9 +37,11 @@ jobs:
           - name: ubuntu-gcc-core
             os: ubuntu-24.04
             toolchain: gcc
+            cxx: g++-14
           - name: ubuntu-clang-core
             os: ubuntu-24.04
             toolchain: clang
+            cxx: clang++-18
           - name: windows-clang-full
             os: windows-2022
             toolchain: clang
@@ -54,17 +56,21 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Run GCC core smoke tests
-        if: matrix.toolchain == 'gcc'
+      - name: Run Linux core tests and the locked fmt consumer
+        if: runner.os == 'Linux'
+        shell: bash
         env:
-          CXX: g++-14
-        run: python3 tests/smoke.py --toolchain gcc --level core
-
-      - name: Run Clang core smoke tests
-        if: runner.os == 'Linux' && matrix.toolchain == 'clang'
-        env:
-          CXX: clang++-18
-        run: python3 tests/smoke.py --toolchain clang --level core
+          CXX: ${{ matrix.cxx }}
+        run: |
+          # CXX builds BSPM. BSPM launches g++ or clang++ by its unversioned name.
+          driver="${CXX%-*}"
+          mkdir -p "$RUNNER_TEMP/bspm-bin"
+          ln -s "$(command -v "$CXX")" "$RUNNER_TEMP/bspm-bin/$driver"
+          export PATH="$RUNNER_TEMP/bspm-bin:$PATH"
+          "$driver" --version
+          echo '#include <version>' | "$driver" -std=c++23 -x c++ -E -dM - |
+            grep -E '^#define (_GLIBCXX_RELEASE|__GLIBCXX__|_LIBCPP_VERSION) '
+          python3 tests/smoke.py --toolchain ${{ matrix.toolchain }} --level core --fmt-consumer
 
       - name: Run full smoke tests with the Windows SDK
         if: runner.os == 'Windows'

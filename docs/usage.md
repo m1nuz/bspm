@@ -123,6 +123,12 @@ according to their dependencies. Named modules can use primary interfaces,
 implementation units, exported partitions, internal partitions, and local
 partition imports.
 
+For GCC, BSPM adds `-fmodules` when the target declares or imports a
+module or uses a header unit. A target using ordinary `#include` directives
+alone can build without that flag. The Ubuntu fmt consumer check covers
+this ordinary C++ path. Module and header-unit support depend on the
+compiler and standard library.
+
 The [module-partitions example](../examples/module-partitions) separates these
 forms into individual files:
 

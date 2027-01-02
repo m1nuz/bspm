@@ -258,7 +258,7 @@ struct Context {
     std::string cc { "gcc" };
     std::string cpp_c { "g++" };
     std::string cpp_standard { "-std=c++23" };
-    std::string cpp_flags { "-fmodules" };
+    std::string cpp_flags;
     std::string ld_flags { "-lstdc++exp" };
     std::string object_extension { ".o" };
     std::string output_name;
@@ -642,7 +642,7 @@ auto doctor_command(Context& context) -> bool {
         check_tool("C++ compiler", context.cpp_c);
         check_tool("C compiler", context.cc);
         check_tool("static library archiver", "ar");
-        print_doctor_check("note", "modules", "GCC C++ module support is enabled with -fmodules");
+        print_doctor_check("note", "modules", "GCC targets using modules or header units need -fmodules");
         if (context.ld_flags.find("-lstdc++exp") != std::string::npos) {
             print_doctor_check("note", "standard library", "import std may need libstdc++exp");
         }
@@ -2574,6 +2574,17 @@ auto prepare_build_plan(Context& context, fs::path dir) -> bool {
         return false;
     }
 
+    // GCC 14 rejects -fmodules even for ordinary sources. Decide after scanning the target.
+    if (context.compiler == Compiler::GCC) {
+        const bool uses_modules = !context.import_sys_headers.empty() || !context.import_std_modules.empty()
+            || std::ranges::any_of(context.compile_units, [](const CompileUnit& unit) {
+                   return unit.declares_module() || !unit.module_imports.empty();
+               });
+        if (uses_modules) {
+            context.cpp_flags += " -fmodules";
+        }
+    }
+
     return sort_units_by_dependency(context);
 }
 
@@ -3702,7 +3713,7 @@ auto init_gcc_compiler(Context& context) -> void {
     context.cpp_c = GPPCompilerTag;
     context.cc = GCCCompilerTag;
     context.cpp_standard = "-std=c++23";
-    context.cpp_flags = "-fmodules";
+    context.cpp_flags.clear();
     context.ld_flags = "-lstdc++exp";
     context.object_extension = ".o";
     context.process_sys_imports = true;

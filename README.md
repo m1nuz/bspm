@@ -152,8 +152,23 @@ The runner builds `bspm` in a temporary workspace. `--toolchain` accepts `gcc`,
 `full`. Core checks exercise publishing in a temporary registry. Full checks
 also commit the fixture, validate it against local Git sources and run an
 offline consumer. The [CI workflow](.github/workflows/smoke.yml) runs full
-coverage on Windows and core checks with GCC and Clang on Ubuntu. See the
-[changelog](CHANGELOG.md) for project history.
+coverage on Windows. On Ubuntu, GCC and Clang run core checks plus the
+[configured fmt consumer](examples/registry-package).
+
+To include the same consumer check locally, add `--fmt-consumer`.
+
+```console
+python3 tests/smoke.py --toolchain gcc --level core --fmt-consumer
+python3 tests/smoke.py --toolchain clang --level core --fmt-consumer
+```
+
+This option needs network access to fetch the pinned registry and fmt
+sources. The harness copies the example to a temporary folder, installs
+with `--locked`, builds offline and checks for `registry-package: 42` and
+an unchanged lockfile. Set `CXX` to select the compiler for BSPM itself.
+The example uses `g++` or `clang++` on `PATH`.
+
+See the [changelog](CHANGELOG.md) for project history.
 
 ## License
 

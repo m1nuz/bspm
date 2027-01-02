@@ -523,6 +523,12 @@ def assert_dry_run_plans(bspm: Path, workspace: Path, toolchain: Toolchain) -> N
     nested = copy_fixture("nested-module", workspace, suffix="-dry-run")
     nested_result = run(build_command(bspm, toolchain, nested, "--dry-run"))
     expect("command:" in nested_result.stdout, "module build dry-run should print commands")
+    if toolchain.name == "gcc":
+        expect("-fmodules" not in simple_result.stdout, "plain C++ builds must work without GCC module support")
+        expect("-fmodules" in nested_result.stdout, "enable GCC modules for named modules")
+        header = copy_fixture("header-unit", workspace, suffix="-dry-run")
+        header_result = run(build_command(bspm, toolchain, header, "--dry-run"))
+        expect("-fmodules" in header_result.stdout, "enable GCC modules for header units")
 
     project = copy_fixture("project-config", workspace, suffix="-dry-run")
     project_result = run(build_command(bspm, toolchain, project, "--project", "--dry-run"))
@@ -2098,10 +2104,29 @@ def assert_registry_package_build(bspm: Path, workspace: Path, toolchain: Toolch
     )
 
 
+def assert_fmt_consumer(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    project = workspace / "registry-package"
+    shutil.copytree(ROOT / "examples" / "registry-package", project,
+                    ignore=shutil.ignore_patterns(".bspm", "build"))
+    lock = project / "bspm.lock"
+    pinned = lock.read_bytes()
+    run([bspm, "install", "--locked"], cwd=project)
+    expect(lock.read_bytes() == pinned, "install changed the example lockfile")
+    run(build_command(bspm, toolchain, "--locked", "--offline"), cwd=project)
+    executable = project / "app" / "build" / toolchain.profile / ("registry-package" + toolchain.executable_suffix)
+    expect(executable.is_file(), f"expected the consumer in {toolchain.profile}")
+    result = run([bspm, "run"], cwd=project)
+    expect(result.stdout.splitlines() == ["registry-package: 42"], f"unexpected fmt output: {result.stdout!r}")
+    expect(lock.read_bytes() == pinned, "building or running the example changed its lockfile")
+    print(f"{toolchain.profile} consumer passed with unchanged lockfile: {result.stdout.strip()}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run bspm smoke coverage.")
     parser.add_argument("--toolchain", choices=("gcc", "clang", "msvc"), default="gcc")
     parser.add_argument("--level", choices=("core", "full"), default="full")
+    parser.add_argument("--fmt-consumer", action="store_true",
+                        help="fetch the locked registry and fmt sources, then build and run the configured example")
     return parser.parse_args()
 
 
@@ -2126,6 +2151,9 @@ def main() -> int:
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)
         assert_package_publish(bspm, workspace, toolchain, level)
+
+        if args.fmt_consumer:
+            assert_fmt_consumer(bspm, workspace, toolchain)
 
         if level == "full":
             assert_simple_binary(bspm, workspace, toolchain)
