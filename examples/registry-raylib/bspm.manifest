@@ -1,0 +1,5 @@
+format 1
+package registry-raylib
+version 0.1.0
+
+require raylib 6.2.0#0

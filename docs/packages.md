@@ -11,6 +11,7 @@
 - [Share fmt with spdlog](#share-fmt-with-spdlog)
 - [Run a Catch2 test](#run-a-catch2-test)
 - [Call zlib from C++](#call-zlib-from-c)
+- [Link raylib](#link-raylib)
 - [Declare requirements and version constraints](#declare-requirements-and-version-constraints)
 - [Choose a registry](#choose-a-registry)
 - [Inspect a solution without installing](#inspect-a-solution-without-installing)
@@ -216,6 +217,33 @@ bspm run examples/registry-zlib
 The C++ program compresses a buffer, decompresses it, compares every
 byte and prints `registry-zlib: 1.4`. The registry records upstream
 version `1.4` as `1.4.0` to supply the patch component.
+
+## Link raylib
+
+The [raylib example](../examples/registry-raylib) uses the desktop
+GLFW backend with OpenGL 3.3. It checks a pixel in a CPU image without
+opening a window. The recipe selects [system libraries](projects.md#platform-specific-linking)
+for Windows or Linux and uses raylib's bundled GLFW.
+
+Use a source build with platform-specific linking and a registry
+containing `raylib 6.2.0#0`. The 0.1.1 binaries predate these options.
+On Windows use MinGW-w64 or a Visual Studio environment with the Windows
+SDK. On Ubuntu install the X11 and OpenGL development packages first.
+
+```sh
+sudo apt-get install libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+```
+
+From the BSPM checkout, install from the public registry and build offline.
+
+```console
+bspm install -C examples/registry-raylib
+bspm build examples/registry-raylib --locked --offline
+bspm run examples/registry-raylib
+```
+
+Expect `registry-raylib: 42`. The program exercises the linked core
+and image functions. A real window requires a display and graphics driver.
 
 ## Declare requirements and version constraints
 

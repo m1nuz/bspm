@@ -14,6 +14,7 @@
 - [Header-only targets](#header-only-targets)
 - [Public include directories](#public-include-directories)
 - [Public build flags](#public-build-flags)
+- [Platform-specific linking](#platform-specific-linking)
 
 ## Create a configured project
 
@@ -280,3 +281,34 @@ and public link flags and passes its public flags on to dependents.
 to each target the invocation builds. BSPM keeps the first occurrence
 of identical inherited flags. It leaves conflicting definitions to
 the compiler. Use `--public-include` for a path relative to the provider.
+
+## Platform-specific linking
+
+When a static library needs different system libraries on each host,
+declare them on its `target` line in `bspm.build` or a registry recipe.
+
+```text
+default app
+target window src --lib -o window \
+    --platform-define windows WIN32_LEAN_AND_MEAN \
+    --platform-define linux USE_X11=1 \
+    --public-link-lib windows user32 \
+    --public-link-lib linux X11
+target app app --depends window
+```
+
+Both options take a host name (`windows` or `linux`) and one value.
+Repeat them for additional entries. BSPM checks both branches and
+uses the one matching the OS running BSPM. Neither applies on other
+hosts. These options are restricted to target declarations.
+
+- `--platform-define` takes `NAME` or `NAME=value`. It affects only
+  compilation of the declaring target.
+- `--public-link-lib` takes a bare library name. BSPM passes
+  `user32.lib` to MSVC or `-luser32` to GCC and Clang on Windows.
+  The Linux example links with `-lX11`. Dependents inherit the names
+  through intermediate libraries. Static archive commands receive
+  no system libraries.
+
+Install the platform's development files before building. See the
+[raylib example](packages.md#link-raylib) for a desktop package.

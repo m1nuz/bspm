@@ -134,6 +134,8 @@ constexpr std::string_view CompileFlagOptTag { "--compile-flag" };
 constexpr std::string_view LinkFlagOptTag { "--link-flag" };
 constexpr std::string_view PublicCompileFlagOptTag { "--public-compile-flag" };
 constexpr std::string_view PublicLinkFlagOptTag { "--public-link-flag" };
+constexpr std::string_view PublicLinkLibOptTag { "--public-link-lib" };
+constexpr std::string_view PlatformDefineOptTag { "--platform-define" };
 constexpr std::string_view CxxFlagOptTag { "--cxxflag" };
 constexpr std::string_view LdFlagOptTag { "--ldflag" };
 constexpr std::string_view DefineOptTag { "--define" };
@@ -251,6 +253,7 @@ struct ScopedCurrentPath {
 struct PublicFlags {
     std::vector<std::string> compile;
     std::vector<std::string> link;
+    std::vector<std::string> libraries;
 };
 
 struct Context {
@@ -1480,6 +1483,8 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("\t--ldflag, --link-flag <flag>\tAdd a private linker flag");
         std::println("\t--public-compile-flag <flag>\tCompile this target and dependents with the flag");
         std::println("\t--public-link-flag <flag>\tLink this target and dependents with the flag");
+        std::println("\t--public-link-lib <windows|linux> <name>\tExport a system library (target declarations only)");
+        std::println("\t--platform-define <windows|linux> <name[=value]>\tPrivate definition (target declarations only)");
         std::println("\t--define <name[=value]>\tAdd a preprocessor definition");
         std::println("\t--include <dir>\t\tAdd an include directory");
         std::println("\t--public-include <dir>\tAdd and export an include directory");
@@ -3072,6 +3077,10 @@ auto append_user_link_args(std::vector<std::string>& args, const Context& contex
     for (const auto& flag : context.public_flags.link) {
         args.push_back(quote_arg(flag));
     }
+    // A consumer can select its compiler after reading the dependency's recipe.
+    for (const auto& library : context.public_flags.libraries) {
+        args.push_back(context.compiler == Compiler::MSVC ? library + ".lib" : "-l" + library);
+    }
 }
 
 auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index) -> SourceCompilePlan {
@@ -4160,6 +4169,16 @@ auto tokenize_config_line(std::string_view line, std::size_t line_number, bool& 
     return tokens;
 }
 
+auto host_platform() -> std::string_view {
+#if defined(_WIN32)
+    return "windows";
+#elif defined(__linux__)
+    return "linux";
+#else
+    return {};
+#endif
+}
+
 auto apply_build_options(Context& context, std::span<const std::string_view> opts, std::string_view source) -> bool {
     for (std::size_t idx = 0; idx < opts.size(); ++idx) {
         const auto opt = opts[idx];
@@ -4178,6 +4197,42 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
                 return false;
             }
             context.test = true;
+            continue;
+        }
+        if ((opt == PublicLinkLibOptTag || opt == PlatformDefineOptTag) && source == "bspm.build target options") {
+            if (idx + 2 >= opts.size() || is_option_argument(opts[idx + 1]) || is_option_argument(opts[idx + 2])) {
+                std::println("Error: '{}' requires a platform and a value", opt);
+                return false;
+            }
+            const auto platform = opts[++idx];
+            const auto value = opts[++idx];
+            if (platform != "windows" && platform != "linux") {
+                std::println("Error: unknown platform '{}' for '{}', expected windows or linux", platform, opt);
+                return false;
+            }
+            if (opt == PublicLinkLibOptTag) {
+                if (value.empty() || value.front() == '.' || value.ends_with(".lib")
+                    || !std::ranges::all_of(value, [](unsigned char ch) {
+                        return std::isalnum(ch) || ch == '_' || ch == '-' || ch == '+' || ch == '.';
+                    })) {
+                    std::println("Error: '{}' expects a bare library name, got '{}'", opt, value);
+                    return false;
+                }
+                auto& libraries = context.public_flags.libraries;
+                if (platform == host_platform() && std::ranges::find(libraries, value) == libraries.end()) {
+                    libraries.emplace_back(value);
+                }
+            } else {
+                const auto name = value.substr(0, value.find('='));
+                if (name.empty() || std::isdigit(static_cast<unsigned char>(name.front()))
+                    || !std::ranges::all_of(name, [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; })) {
+                    std::println("Error: invalid macro name '{}' for '{}'", name, opt);
+                    return false;
+                }
+                if (platform == host_platform()) {
+                    context.defines.emplace_back(value);
+                }
+            }
             continue;
         }
         const bool header_only = opt == HeaderOnlyOptTag && source == "bspm.build target options";
@@ -7069,6 +7124,7 @@ auto merge_dependency_artifacts(Context& context, const BuiltTargetArtifacts& ar
     };
     inherit(context.public_flags.compile, artifacts.public_flags.compile);
     inherit(context.public_flags.link, artifacts.public_flags.link);
+    inherit(context.public_flags.libraries, artifacts.public_flags.libraries);
 
     for (const auto& include_dir : artifacts.public_include_dirs) {
         append_unique_path(context.include_dirs, include_dir);

@@ -1,6 +1,8 @@
 ## Unreleased
 
 ### Added
+- [Platform-specific target settings](docs/projects.md#platform-specific-linking)
+  for Windows and Linux, with a [raylib example](docs/packages.md#link-raylib).
 - [C17 source support](docs/usage.md#discover-sources) for mixed targets and
   library recipes, with a [zlib consumer](docs/packages.md#call-zlib-from-c).
 - [`bspm test`](docs/projects.md#run-tests) builds and runs local

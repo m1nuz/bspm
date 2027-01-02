@@ -1939,6 +1939,58 @@ def assert_user_build_options(bspm: Path, workspace: Path, toolchain: Toolchain)
     expect(state.is_file(), "a successful retry should publish fresh state")
 
 
+def assert_platform_linking(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    if os.name != "nt" and not sys.platform.startswith("linux"):
+        return
+    project = workspace / "platform libraries"
+    for folder in ("core", "bridge", "app"):
+        (project / folder).mkdir(parents=True)
+    active, other = ("windows", "linux") if os.name == "nt" else ("linux", "windows")
+    library, alternate = ("user32", "winmm") if os.name == "nt" else ("dl", "rt")
+    config = project / "bspm.build"
+    (project / "core/value.c").write_text(
+        "#if LOCAL_VALUE != 42 || defined(WRONG_PLATFORM)\n#error incorrect platform\n#endif\n"
+        "int value(void) { return LOCAL_VALUE; }\n"
+    )
+    (project / "bridge/bridge.cpp").write_text(
+        '#ifdef LOCAL_VALUE\n#error leaked definition\n#endif\nextern "C" int value();\n'
+        "int bridge() { return value(); }\n"
+    )
+    (project / "app/main.cpp").write_text("int bridge(); int main() { return bridge() != 42; }\n")
+    for invalid in ("--public-link-lib unknown foo", "--public-link-lib windows", "--public-link-lib windows foo.lib",
+                    f"--public-link-lib {other} ../bad", "--platform-define linux", f"--platform-define {other} 7BAD"):
+        config.write_text(f"target core core --lib {invalid}\n")
+        expect("Error:" in run([bspm, "graph"], cwd=project, expected=1).stdout, invalid)
+
+    def write_project(lib: str, inactive: str) -> None:
+        config.write_text(
+            "default app\n"
+            f"target core core --lib -o core --platform-define {active} LOCAL_VALUE=42 "
+            f"--platform-define {other} WRONG_PLATFORM --public-link-lib {other} {inactive} "
+            f"--public-link-lib {active} {lib} --public-link-lib {active} {lib}\n"
+            "target bridge bridge --lib -o bridge --depends core\n"
+            "target app app --depends bridge\n"
+        )
+
+    def link_arg(name: str) -> str:
+        return name + ".lib" if toolchain.name == "msvc" else "-l" + name
+
+    build = build_command(bspm, toolchain, "-v")
+    write_project(library, "missing_library")
+    plan = run([*build, "--dry-run"], cwd=project).stdout
+    expect("missing_library" not in plan and "WRONG_PLATFORM" not in plan, plan)
+    expect(plan.count(link_arg(library)) == 1 and link_arg(library) in plan.splitlines()[-1], plan)
+    out = run(build, cwd=project).stdout
+    lines = [line for line in out.splitlines() if line.startswith("command: ")]
+    expect(sum(line.count(link_arg(library)) for line in lines) == 1 and link_arg(library) in lines[-1], out)
+    run([bspm, "run"], cwd=project)
+    write_project(library, "other_missing_library")
+    expect("command:" not in run(build, cwd=project).stdout, "inactive libraries must not trigger a relink")
+    write_project(alternate, "other_missing_library")
+    changed = run(build, cwd=project).stdout
+    expect(changed.count("command: ") == 1 and link_arg(alternate) in changed, changed)
+
+
 def assert_public_flags(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     project = workspace / "public flags"
     for name in ("api", "adapter", "app"):
@@ -2534,6 +2586,7 @@ def main() -> int:
             assert_clang_header_units(bspm, workspace, toolchain, level)
         assert_shared_target_paths(bspm, workspace, toolchain)
         assert_c_sources(bspm, workspace, toolchain)
+        assert_platform_linking(bspm, workspace, toolchain)
         assert_object_paths(bspm, workspace, toolchain, level)
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)

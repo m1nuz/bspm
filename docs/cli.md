@@ -100,6 +100,10 @@ names supplied with `-o`.
 `--depends <target>` is a `bspm.build` target option, not a CLI build flag.
 See [target dependencies](projects.md#target-dependencies).
 
+For host-specific system libraries and private definitions, use
+[`--public-link-lib` and `--platform-define`](projects.md#platform-specific-linking)
+on a `target` line.
+
 ## Directory and target selection
 
 | Context | Example | Selection |

@@ -22,6 +22,7 @@ capability. Automated smoke coverage lives separately under `tests/`.
 | [`registry-glm`](../docs/packages.md#expose-glm-through-a-library) | GLM headers inherited through a static library | After installation, `bspm build examples/registry-glm --project --locked --offline` | `cd examples/registry-glm && bspm run` |
 | [`registry-spdlog`](../docs/packages.md#share-fmt-with-spdlog) | Direct and transitive fmt dependencies | After installation, `bspm build examples/registry-spdlog --project --locked --offline` | `cd examples/registry-spdlog && bspm run` |
 | [`registry-zlib`](../docs/packages.md#call-zlib-from-c) | Link a C library into a C++ application | After installation, `bspm build examples/registry-zlib --locked --offline` | `bspm run examples/registry-zlib` |
+| [`registry-raylib`](../docs/packages.md#link-raylib) | Desktop system libraries and a headless pixel check | After installation, `bspm build examples/registry-raylib --locked --offline` | `bspm run examples/registry-raylib` |
 
 ## Notes
 
