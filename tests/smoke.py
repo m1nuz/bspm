@@ -1202,6 +1202,63 @@ def commit_fixture(directory: Path) -> str:
     return run(["git", "rev-parse", "HEAD"], cwd=directory).stdout.strip()
 
 
+def assert_recipe_revision(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0"}
+    source = workspace / "revision-source"
+    (source / "src").mkdir(parents=True)
+    (source / "src/package.cpp").write_text("int answer() { return 42; }\n")
+    (source / "src/updated.cpp").write_text("int answer() { return 43; }\n")
+    upstream = commit_fixture(source)
+
+    registry = workspace / "revision-registry"
+    write_semver_registry_package(registry, source, upstream, "answer", "1.0.0", [])
+    (registry / "registry.bspm").write_text("registry smoke\nformat 1\n")
+    baseline = registry / "baseline.bspm"
+    baseline.write_text("package answer 1.0.0#0\n")
+    original = commit_fixture(registry)
+
+    project = workspace / "revision-project"
+    project.mkdir()
+    (project / "bspm.manifest").write_text(
+        f'format 1\npackage app\nversion 0.1.0\nregistry "{registry.as_uri()}"\nrequire answer\n'
+    )
+    (project / "main.cpp").write_text('#include <cstdio>\nint answer();\nint main() { std::printf("%d\\n", answer()); }\n')
+    run([bspm, "install"], cwd=project, env=env)
+    pinned = (project / "bspm.lock").read_bytes()
+
+    package = registry / "packages/answer/1.0.0"
+    recipe = package / "build.bspm"
+    recipe.write_text(recipe.read_text().replace("src/package.cpp", "src/updated.cpp"))
+    record = package / "package.bspm"
+    record.write_text(record.read_text().replace("package-revision 0", "package-revision 1"))
+    stale = run([bspm, "registry", "validate", registry], expected=1, env=env)
+    expect("baseline 'answer 1.0.0#0' does not reference an available package version" in stale.stdout,
+           "a recipe revision bump must invalidate the stale baseline for the same version")
+    baseline.write_text("package answer 1.0.0#1\n")
+    updated = commit_fixture(registry)
+
+    # A fresh consumer must fetch the old registry commit even though HEAD now points to #1.
+    cold = workspace / "revision-cold"
+    shutil.copytree(project, cold, ignore=shutil.ignore_patterns(".bspm"))
+    lock = cold / "bspm.lock"
+
+    def check_consumer(commit: str, revision: int, output: str) -> None:
+        before = lock.read_bytes()
+        lines = before.decode().splitlines()
+        expect(f"registry smoke git {commit}" in lines, "lock must pin the selected registry commit")
+        expect(f"package answer 1.0.0#{revision} {upstream}" in lines, "only the recipe revision should change")
+        run(build_command(bspm, toolchain, "--locked", "--offline"), cwd=cold, env=env)
+        result = run([bspm, "run"], cwd=cold, env=env)
+        expect(result.stdout.strip() == output, f"expected recipe #{revision} to produce {output}, got {result.stdout!r}")
+        expect(lock.read_bytes() == before, "building and running must preserve the lock")
+
+    run([bspm, "install", "--locked"], cwd=cold, env=env)
+    expect(lock.read_bytes() == pinned, "cold install must preserve the original lock")
+    check_consumer(original, 0, "42")
+    run([bspm, "update", "answer"], cwd=cold, env=env)
+    check_consumer(updated, 1, "43")
+
+
 def assert_package_publish(bspm: Path, workspace: Path, toolchain: Toolchain, level: Level) -> None:
     registry = workspace / "publish registry"
     registry.mkdir()
@@ -2185,6 +2242,7 @@ def main() -> int:
         assert_object_paths(bspm, workspace, toolchain, level)
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)
+        assert_recipe_revision(bspm, workspace, toolchain)
         assert_package_publish(bspm, workspace, toolchain, level)
 
         if args.fmt_consumer:

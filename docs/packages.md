@@ -298,6 +298,12 @@ compatible versions within the named package's dependency closure, preserves
 unrelated locked packages, and moves the registry pin forward. All updates
 respect the requirements in `bspm.manifest`, including exact version pins.
 
+For example, a registry can change the recipe for the same upstream
+release from `12.2.0#0` to `12.2.0#1`. With `require fmt` and a Git
+lock for `#0`, `bspm install --locked` restores the old recipe even in
+a fresh checkout. Run `bspm update fmt` to adopt the new baseline. If
+the manifest explicitly requires `12.2.0#0`, edit that requirement first.
+
 Add or remove requirements from another directory:
 
 ```console
