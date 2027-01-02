@@ -2,4 +2,4 @@ format 1
 package registry-glm
 version 0.1.0
 
-require glm 1.0.3#0
+require glm 1.0.3#1

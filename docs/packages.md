@@ -26,12 +26,15 @@
 
 ## Add a package to a folder project
 
-The development CLI requires the [new registry layout](registries.md#registry-layout).
-The published 0.2.0 example locks still reference the previous layout.
-For local testing, use a fresh copy, select the new registry with `--registry`
-and match exact requirements to the revisions in `bspm.baseline`.
-Generate a fresh lock with `bspm lock --registry <path>` before installing
-with `bspm install --locked --registry <path>`.
+Use a [source build](../README.md#build-from-source) from this checkout
+for the [new registry layout](registries.md#registry-layout). The seven
+packages in the [updated baseline](https://github.com/m1nuz/bspm-registry/blob/892929bd919af8239c699d958a3ffacb62c90eea/bspm.baseline)
+use recipe revision `#1`. Their upstream source commits are unchanged.
+
+For 0.2.0 binaries, use the [0.2.0 examples](https://github.com/m1nuz/bspm/tree/0.2.0/examples)
+with their original locks. For a new 0.2.0 project, use a local registry
+checkout at [801a9d9](https://github.com/m1nuz/bspm-registry/tree/801a9d998d85668709044efc9e97eb8050bab80a).
+The two layouts are incompatible.
 
 Both simple folders and configured projects can consume source packages from
 the central [bspm registry](https://github.com/m1nuz/bspm-registry) or a local
@@ -66,7 +69,7 @@ format 1
 package demo
 version 0.1.0
 
-require fmt 12.2.0#0
+require fmt 12.2.0#1
 ```
 
 Then reference the package from `bspm.build`:
@@ -146,8 +149,8 @@ dependency chain. Put each declaration and import on its own line.
 ## Use a header-only package
 
 The [JSON example](../examples/registry-json) uses
-[header-only targets](projects.md#header-only-targets) in BSPM 0.2.0
-or later. From the BSPM checkout, install the pinned version from the
+[header-only targets](projects.md#header-only-targets) in BSPM.
+From the BSPM checkout, install the pinned version from the
 public registry, then build offline.
 
 ```console
@@ -157,14 +160,14 @@ bspm run examples/registry-json
 ```
 
 The app includes `<nlohmann/json.hpp>` and prints `registry-json: 42`.
-The manifest supplies `require nlohmann-json 3.12.0#0`. In a configured
+The manifest supplies `require nlohmann-json 3.12.0#1`. In a configured
 project add `--depends @nlohmann-json` or `--depends nlohmann-json::json`
 to the consuming target as well. An offline prebuild can record a package
 receipt without creating an empty archive.
 
 ## Expose GLM through a library
 
-The [GLM example](../examples/registry-glm) declares `require glm 1.0.3#0`
+The [GLM example](../examples/registry-glm) declares `require glm 1.0.3#1`
 in its manifest. The `geometry` library uses GLM types in its public header.
 The application depends only on `geometry` and inherits both include paths.
 
@@ -173,8 +176,8 @@ target geometry geometry --lib -o geometry --public-include include --depends @g
 target app app --bin -o registry-glm --depends geometry
 ```
 
-From the BSPM checkout, use BSPM 0.2.0 or later to install the
-[published GLM package](https://github.com/m1nuz/bspm-registry/tree/80edaf7f5aa353b860290b10160a414811fd2bc9/packages/glm/1.0.3).
+From the BSPM checkout, install the
+[published GLM package](https://github.com/m1nuz/bspm-registry/tree/892929bd919af8239c699d958a3ffacb62c90eea/packages/glm/1.0.3).
 
 ```console
 bspm install -C examples/registry-glm
@@ -189,8 +192,8 @@ The GLM package exports headers and compiles no sources.
 ## Share fmt with spdlog
 
 The [logging example](../examples/registry-spdlog) uses `fmt` directly
-and through `spdlog`. From the BSPM checkout, install `spdlog 1.17.0#0`
-from the public registry, then build offline. With MSVC, BSPM 0.2.0
+and through `spdlog`. From the BSPM checkout, install `spdlog 1.17.0#1`
+from the public registry, then build offline. With MSVC, BSPM
 defaults to [UTF-8](usage.md#choose-a-compiler-and-build-mode).
 
 ```console
@@ -200,15 +203,15 @@ cd examples/registry-spdlog
 bspm run
 ```
 
-Expect `registry-spdlog: 42`. The app pins `fmt 12.2.0#0`, which
+Expect `registry-spdlog: 42`. The app pins `fmt 12.2.0#1`, which
 satisfies the recipe's `^12.2.0` constraint. Look for a single
 `package fmt` entry in `bspm.lock`. The recipe exports its external
 fmt settings to consumers, so the app needs no extra compiler flags.
 
 ## Run a Catch2 test
 
-Use BSPM 0.2.0 or later for `bspm test`. The public registry provides
-[`catch2 3.16.1#0`](https://github.com/m1nuz/bspm-registry/tree/e32ef7387e3c0193d1fb9924bcf8ee545ecfdbaf/packages/catch2/3.16.1).
+The public registry provides
+[`catch2 3.16.1#1`](https://github.com/m1nuz/bspm-registry/tree/892929bd919af8239c699d958a3ffacb62c90eea/packages/catch2/3.16.1).
 Start with a copy of
 [`examples/tests`](../examples/tests) and keep its plain C++ test.
 Create `bspm.manifest` in the copy.
@@ -223,7 +226,7 @@ require catch2
 Append a second executable to `bspm.build`. Only this target links Catch2.
 
 ```text
-target catch-tests checks --test --depends math --depends @catch2
+target catch-tests checks --test --depends math @catch2
 ```
 
 Create `checks/add.cpp`. The package provides the combined header and
@@ -252,8 +255,8 @@ executables. The second should run only `catch-tests`.
 ## Call zlib from C++
 
 The [zlib example](../examples/registry-zlib) uses
-[C17 support](usage.md#discover-sources) in BSPM 0.2.0 or later.
-From the BSPM checkout, install `zlib 1.4.0#0` once, then build offline.
+[C17 support](usage.md#discover-sources) in BSPM.
+From the BSPM checkout, install `zlib 1.4.0#1` once, then build offline.
 
 ```console
 bspm install -C examples/registry-zlib
@@ -272,7 +275,7 @@ GLFW backend with OpenGL 3.3. It checks a pixel in a CPU image without
 opening a window. The recipe selects [system libraries](projects.md#platform-specific-linking)
 for Windows or Linux and uses raylib's bundled GLFW.
 
-Use BSPM 0.2.0 or later with `raylib 6.2.0#0`.
+The example pins `raylib 6.2.0#1`.
 On Windows use MinGW-w64 or a Visual Studio environment with the Windows
 SDK. On Ubuntu install the X11 and OpenGL development packages first.
 
@@ -305,7 +308,7 @@ Choose the constraint that matches your intended update policy:
 | `require fmt` | Registry baseline exactly |
 | `require fmt *` | Newest compatible stable release |
 | `require fmt 12.2.0` | Exact upstream version |
-| `require fmt 12.2.0#0` | Exact upstream version and package recipe revision |
+| `require fmt 12.2.0#1` | Exact upstream version and package recipe revision |
 | `require fmt ^12.0.0` | Compatible releases from `12.0.0` up to, but excluding, `13.0.0` |
 | `require fmt ~12.2.0` | Releases from `12.2.0` up to, but excluding, `12.3.0` |
 | `require spdlog >=1.14.0 <2.0.0` | Both comparisons must hold. A comma also works, as in `>=1.14.0,<2.0.0`. |
@@ -323,7 +326,7 @@ bspm add spdlog ">=1.14.0 <2.0.0"
 ```
 
 For example, a new fmt requirement can instead be added with
-`bspm add fmt ^12.0.0` or `bspm add fmt 12.2.0#0`.
+`bspm add fmt ^12.0.0` or `bspm add fmt 12.2.0#1`.
 
 An omitted constraint selects the registry baseline rather than the latest
 version. Exact pins remain fixed during updates. To change an existing
@@ -505,10 +508,10 @@ unrelated locked packages, and moves the registry pin forward. All updates
 respect the requirements in `bspm.manifest`, including exact version pins.
 
 For example, a registry can change the recipe for the same upstream
-release from `12.2.0#0` to `12.2.0#1`. With `require fmt` and a Git
-lock for `#0`, `bspm install --locked` restores the old recipe even in
+release from `12.2.0#1` to `12.2.0#2`. With `require fmt` and a Git
+lock for `#1`, `bspm install --locked` restores the old recipe even in
 a fresh checkout. Run `bspm update fmt` to adopt the new baseline. If
-the manifest explicitly requires `12.2.0#0`, edit that requirement first.
+the manifest explicitly requires `12.2.0#1`, edit that requirement first.
 
 Add or remove requirements from another directory:
 

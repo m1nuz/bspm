@@ -2,5 +2,5 @@ format 1
 package registry-spdlog
 version 0.1.0
 
-require spdlog 1.17.0#0
-require fmt 12.2.0#0
+require spdlog 1.17.0#1
+require fmt 12.2.0#1

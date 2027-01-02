@@ -1,23 +1,23 @@
 format 2
-registry bspm git 801a9d998d85668709044efc9e97eb8050bab80a
+registry bspm git 892929bd919af8239c699d958a3ffacb62c90eea
 registry-source https://github.com/m1nuz/bspm-registry.git
 project test-report 0.1.0
-require fmt 12.2.0#0
-require nlohmann-json 3.12.0#0
-require spdlog 1.17.0#0
+require fmt 12.2.0#1
+require nlohmann-json 3.12.0#1
+require spdlog 1.17.0#1
 
-package fmt 12.2.0#0 1be298e1bd68957e4cd352e1f676f00e07dcfb57
+package fmt 12.2.0#1 1be298e1bd68957e4cd352e1f676f00e07dcfb57
 source git https://github.com/fmtlib/fmt.git
-build registry packages/fmt/12.2.0/build.bspm
-recipe-fingerprint c2acc578e8fb4cb6
+build registry packages/fmt/12.2.0/bspm.recipe
+recipe-fingerprint 9804ccea363cba09
 
-package nlohmann-json 3.12.0#0 55f93686c01528224f448c19128836e7df245f72
+package nlohmann-json 3.12.0#1 55f93686c01528224f448c19128836e7df245f72
 source git https://github.com/nlohmann/json.git
-build registry packages/nlohmann-json/3.12.0/build.bspm
+build registry packages/nlohmann-json/3.12.0/bspm.recipe
 recipe-fingerprint 94bb43a8160e51fc
 
-package spdlog 1.17.0#0 79524ddd08a4ec981b7fea76afd08ee05f83755d
+package spdlog 1.17.0#1 79524ddd08a4ec981b7fea76afd08ee05f83755d
 source git https://github.com/gabime/spdlog.git
-build registry packages/spdlog/1.17.0/build.bspm
-recipe-fingerprint a3ae7c28836c1b19
+build registry packages/spdlog/1.17.0/bspm.recipe
+recipe-fingerprint b5cd8ace92930c90
 require fmt ^12.2.0

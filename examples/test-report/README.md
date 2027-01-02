@@ -7,8 +7,9 @@ is self-contained. You can copy this directory anywhere with its
 ## Try the sample
 
 For BSPM 0.2.0, use the [released example](https://github.com/m1nuz/bspm/tree/0.2.0/examples/test-report).
-The development version groups dependencies on each target. Use a source
-build of BSPM and [a lock matching the new registry layout](../../docs/packages.md#add-a-package-to-a-folder-project).
+For this checkout, [build BSPM from source](../../README.md#build-from-source).
+Keep the included lockfile to restore the three packages from the
+[updated registry](https://github.com/m1nuz/bspm-registry/tree/892929bd919af8239c699d958a3ffacb62c90eea).
 
 Put BSPM on your `PATH`. Use a C++23 compiler
 with named module support, such as GCC 15, Clang 21 or MSVC 19.44.

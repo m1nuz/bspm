@@ -9,9 +9,10 @@ Install a [release binary](#install-a-release-binary) or build BSPM from
 `bspm.build` file for multiple targets, or consume registry packages with
 [`bspm.manifest`](docs/packages.md).
 
-**Development version.** The [registry layout](docs/registries.md#registry-layout)
-and [multi-value build options](docs/cli.md#build-options) are changing for
-0.3.0. For the 0.2.0 binaries, use the [0.2.0 examples and documentation](https://github.com/m1nuz/bspm/tree/0.2.0).
+**Using packages?** [Build BSPM from source](#build-from-source) for the current
+[registry layout](docs/registries.md#registry-layout) and [grouped build options](docs/cli.md#build-options).
+The 0.2.0 binaries require the [previous registry layout](docs/packages.md#add-a-package-to-a-folder-project)
+and [0.2.0 examples](https://github.com/m1nuz/bspm/tree/0.2.0/examples).
 
 ## Table of contents
 

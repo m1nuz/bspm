@@ -52,7 +52,7 @@ capability. Automated smoke coverage lives separately under `tests/`.
   detail.cppm  module math:detail;
   math.cpp     module math;
   ```
-- `registry-package` resolves `fmt 12.2.0#0` through `bspm.manifest`, writes a
+- `registry-package` resolves `fmt 12.2.0#1` through `bspm.manifest`, writes a
   reproducible `bspm.lock`, caches its pinned Git source under `.bspm/`, and
   links the registry's `fmt::fmt` target into the example application. Its
   first build requires Git and network

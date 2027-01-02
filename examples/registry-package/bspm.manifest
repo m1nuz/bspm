@@ -2,4 +2,4 @@ format 1
 package registry-package
 version 0.1.0
 
-require fmt 12.2.0#0
+require fmt 12.2.0#1
