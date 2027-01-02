@@ -67,7 +67,7 @@ common --define DEMO_TRACE=1
 
 target math libs/math --lib -o math
 target greeting libs/greeting --shared -o greeting
-target app app --bin -o demo --depends math --depends greeting
+target app app --bin -o demo --depends math greeting
 ```
 
 Target paths are relative to the project root. Include paths and source or
@@ -182,17 +182,20 @@ CLI options. Later scalar choices, such as compiler or build mode, override
 earlier ones. Repeated private and public flags, `--define`, `--include`,
 `--public-include`, `--source`, and `--exclude` options accumulate.
 
-Target options accept the [build flags](cli.md#build-options) plus repeated
-`--depends <target>` entries. Use double quotes around values containing
-spaces. A `#` starts a comment when it begins a token; a package revision such
-as `12.2.0#1` remains part of its token. A trailing `\` continues a directive
-on the next line:
+Use the [build flags](cli.md#build-options) in `common` and `target` lines.
+Options that take lists accept one or more values in order. On a target,
+`--depends math greeting` has the same effect as `--depends math --depends greeting`.
+A list ends at the next option or the end of the directive.
+
+Use double quotes around values containing spaces. A `#` starts a comment
+when it begins a token. A package revision such as `12.2.0#1` remains part
+of its token. A trailing `\` continues a directive on the next line.
 
 ```text
 # A target with a source filter and a path containing spaces.
 target codegen "tools/code gen" --bin -o codegen \
-    --source src \
-    --exclude src/generated \
+    --source src "shared code" \
+    --exclude src/generated src/tests \
     --include include
 ```
 
@@ -205,7 +208,7 @@ lines so they can be used across shells.
 to the consumer, and adds library outputs to the consumer's link step:
 
 ```text
-target app app --bin -o demo --depends math --depends greeting
+target app app --bin -o demo --depends math greeting
 ```
 
 Registry packages use namespaced targets, or the shorter `@package` form to
@@ -292,19 +295,19 @@ default app
 target window src --lib -o window \
     --platform-define windows WIN32_LEAN_AND_MEAN \
     --platform-define linux USE_X11=1 \
-    --public-link-lib windows user32 \
+    --public-link-lib windows user32 gdi32 \
     --public-link-lib linux X11
 target app app --depends window
 ```
 
-Both options take a host name (`windows` or `linux`) and one value.
-Repeat them for additional entries. BSPM checks both branches and
+Both options take a host name (`windows` or `linux`) followed by one or more
+values. Repeat the option to change hosts. BSPM checks both branches and
 uses the one matching the OS running BSPM. Neither applies on other
 hosts. These options are restricted to target declarations.
 
 - `--platform-define` takes `NAME` or `NAME=value`. It affects only
   compilation of the declaring target.
-- `--public-link-lib` takes a bare library name. BSPM passes
+- `--public-link-lib` takes bare library names. BSPM passes
   `user32.lib` to MSVC or `-luser32` to GCC and Clang on Windows.
   The Linux example links with `-lX11`. Dependents inherit the names
   through intermediate libraries. Static archive commands receive

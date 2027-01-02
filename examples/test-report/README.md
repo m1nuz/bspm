@@ -6,7 +6,11 @@ is self-contained. You can copy this directory anywhere with its
 
 ## Try the sample
 
-Put BSPM 0.2.0 or later on your `PATH`. Use a C++23 compiler
+For BSPM 0.2.0, use the [released example](https://github.com/m1nuz/bspm/tree/0.2.0/examples/test-report).
+The development version groups dependencies on each target. Use a source
+build of BSPM and [a lock matching the new registry layout](../../docs/packages.md#add-a-package-to-a-folder-project).
+
+Put BSPM on your `PATH`. Use a C++23 compiler
 with named module support, such as GCC 15, Clang 21 or MSVC 19.44.
 Run the following commands from this directory.
 

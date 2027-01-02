@@ -1483,13 +1483,14 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("\t--ldflag, --link-flag <flag>\tAdd a private linker flag");
         std::println("\t--public-compile-flag <flag>\tCompile this target and dependents with the flag");
         std::println("\t--public-link-flag <flag>\tLink this target and dependents with the flag");
-        std::println("\t--public-link-lib <windows|linux> <name>\tExport a system library (target declarations only)");
-        std::println("\t--platform-define <windows|linux> <name[=value]>\tPrivate definition (target declarations only)");
-        std::println("\t--define <name[=value]>\tAdd a preprocessor definition");
-        std::println("\t--include <dir>\t\tAdd an include directory");
-        std::println("\t--public-include <dir>\tAdd and export an include directory");
-        std::println("\t--source <path>\t\tRestrict source discovery to a file or directory");
-        std::println("\t--exclude <path>\tExclude a file or directory from source discovery");
+        std::println("\t--public-link-lib <windows|linux> <name>...\tExport system libraries (targets only)");
+        std::println("\t--platform-define <windows|linux> <name[=value]>...\tPrivate definitions (targets only)");
+        std::println("\t--depends <target>...\tDeclare local or package dependencies (targets only)");
+        std::println("\t--define <name[=value]>...\tAdd preprocessor definitions");
+        std::println("\t--include <dir>...\tAdd include directories");
+        std::println("\t--public-include <dir>...\tAdd and export include directories");
+        std::println("\t--source <path>...\tRestrict discovery to listed files or directories");
+        std::println("\t--exclude <path>...\tExclude files or directories from source discovery");
         std::println("\t-v\t\t\tPrint commands while building");
         return;
     }
@@ -1507,7 +1508,7 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("Usage: {} publish [dir|-C dir] --registry <path> --source <https-url> --source-revision <commit>",
             context.name);
         std::println("       [--source-dir <mirrors>] [--baseline] [--dry-run]");
-        std::println("Publish bspm.manifest and build.bspm to a new local registry version at revision zero.");
+        std::println("Publish bspm.manifest and bspm.recipe to a new local registry version at revision zero.");
         std::println("Check the pinned commit in dir or <mirrors>/<package>. Preview with --dry-run.");
         std::println("Only --baseline changes the default pin. No Git commit or push is performed.");
         return;
@@ -1586,7 +1587,7 @@ auto help_command(Context& context, std::string_view command) -> void {
 
     if (command == PackageTag) {
         std::println("Usage:");
-        std::println("\t{} {} {} [package-dir|package.bspm]", context.name, PackageTag, ValidateTag);
+        std::println("\t{} {} {} [package-dir|bspm.package]", context.name, PackageTag, ValidateTag);
         std::println("");
         std::println("Validate one registry package version, its dependency solution, source, and build recipe.");
         return;
@@ -3060,11 +3061,7 @@ auto append_user_compile_args(std::vector<std::string>& args, const Context& con
     }
 
     for (const auto& define : context.defines) {
-        if (context.compiler == Compiler::MSVC) {
-            args.push_back(std::string { "/D" } + define);
-        } else {
-            args.push_back(std::string { "-D" } + define);
-        }
+        args.push_back(quote_arg((context.compiler == Compiler::MSVC ? "/D" : "-D") + define));
     }
 
     for (const auto& include_dir : context.include_dirs) {
@@ -3144,7 +3141,7 @@ auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index
 
             plan.args.push_back(std::string { "/ifcOutput" });
             plan.args.push_back(msvc_module_ifc_path(unit.module_name).string());
-            plan.args.push_back(quote_arg("/Fo" + unit_object_path.string()));
+            plan.args.push_back(quote_arg("/Fo" + unit_object_path.generic_string()));
             plan.args.push_back(path_arg(unit.file_path));
         } else {
             append_non_msvc_depfile_args(plan.args, plan.depfile);
@@ -3163,7 +3160,7 @@ auto source_compile_plan_for_unit(const Context& context, std::size_t unit_index
         if (!c_source) {
             append_msvc_import_args(plan.args, context, unit);
         }
-        plan.args.push_back(quote_arg("/Fo" + unit_object_path.string()));
+        plan.args.push_back(quote_arg("/Fo" + unit_object_path.generic_string()));
         plan.args.push_back(path_arg(unit.file_path));
     } else if (context.compiler == Compiler::Clang && !c_source) {
         plan.args.push_back("-Wno-experimental-header-units");
@@ -3544,20 +3541,20 @@ auto build_command(Context& context, fs::path dir, bool rebuild = false) -> bool
     std::vector<fs::path> link_input_paths;
     for (const auto& unit : context.compile_units) {
         auto path = object_path(context, unit.file_path);
-        link_entries.push_back(path.string());
+        link_entries.push_back(path_arg(path));
         link_input_paths.push_back(path);
     }
 
     if (context.compiler == Compiler::MSVC) {
         for (const auto& header : context.import_sys_headers) {
             auto path = msvc_header_object_path(header);
-            link_entries.push_back(path.string());
+            link_entries.push_back(path_arg(path));
             link_input_paths.push_back(path);
         }
 
         for (const auto& module_name : context.import_std_modules) {
             auto path = std_module_object_path(module_name);
-            link_entries.push_back(path.string());
+            link_entries.push_back(path_arg(path));
             link_input_paths.push_back(path);
         }
     }
@@ -4120,7 +4117,8 @@ auto config_continuation_position(std::string_view line) -> std::size_t {
     return std::string_view::npos;
 }
 
-auto tokenize_config_line(std::string_view line, std::size_t line_number, bool& ok) -> std::vector<std::string> {
+auto tokenize_config_line(std::string_view line, std::size_t line_number, std::string_view filename, bool& ok)
+    -> std::vector<std::string> {
     std::vector<std::string> tokens;
     if (line_number == 1 && line.starts_with("\xEF\xBB\xBF")) {
         line.remove_prefix(3);
@@ -4162,7 +4160,7 @@ auto tokenize_config_line(std::string_view line, std::size_t line_number, bool& 
     }
 
     if (escaped || in_quotes) {
-        std::println("Error: invalid quoted string in bspm.build line {}", line_number);
+        std::println("Error: invalid quoted string in {} line {}", filename, line_number);
         ok = false;
         return {};
     }
@@ -4184,6 +4182,15 @@ auto host_platform() -> std::string_view {
 #endif
 }
 
+// List options stop at any flag, including unknown ones. Raw compiler and linker flags take one argument.
+auto take_option_values(const auto& args, std::size_t& idx) {
+    const auto first = idx + 1;
+    while (idx + 1 < args.size() && !args[idx + 1].empty() && !is_option_argument(args[idx + 1])) {
+        ++idx;
+    }
+    return std::span { args }.subspan(first, idx + 1 - first);
+}
+
 auto apply_build_options(Context& context, std::span<const std::string_view> opts, std::string_view source) -> bool {
     for (std::size_t idx = 0; idx < opts.size(); ++idx) {
         const auto opt = opts[idx];
@@ -4196,7 +4203,7 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
         if ((opt == LockedOptTag || opt == OfflineOptTag) && source == "command line") {
             continue;
         }
-        if (opt == TestOptTag && source == "bspm.build target options") {
+        if (opt == TestOptTag && source == "target options") {
             if (context.test) {
                 std::println("Error: duplicate --test in {}", source);
                 return false;
@@ -4204,43 +4211,45 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
             context.test = true;
             continue;
         }
-        if ((opt == PublicLinkLibOptTag || opt == PlatformDefineOptTag) && source == "bspm.build target options") {
-            if (idx + 2 >= opts.size() || is_option_argument(opts[idx + 1]) || is_option_argument(opts[idx + 2])) {
-                std::println("Error: '{}' requires a platform and a value", opt);
+        if ((opt == PublicLinkLibOptTag || opt == PlatformDefineOptTag) && source == "target options") {
+            const auto values = take_option_values(opts, idx);
+            if (values.size() < 2) {
+                std::println("Error: '{}' requires a platform and at least one value", opt);
                 return false;
             }
-            const auto platform = opts[++idx];
-            const auto value = opts[++idx];
+            const auto platform = values.front();
             if (platform != "windows" && platform != "linux") {
                 std::println("Error: unknown platform '{}' for '{}', expected windows or linux", platform, opt);
                 return false;
             }
-            if (opt == PublicLinkLibOptTag) {
-                if (value.empty() || value.front() == '.' || value.ends_with(".lib")
-                    || !std::ranges::all_of(value, [](unsigned char ch) {
-                        return std::isalnum(ch) || ch == '_' || ch == '-' || ch == '+' || ch == '.';
-                    })) {
-                    std::println("Error: '{}' expects a bare library name, got '{}'", opt, value);
-                    return false;
-                }
-                auto& libraries = context.public_flags.libraries;
-                if (platform == host_platform() && std::ranges::find(libraries, value) == libraries.end()) {
-                    libraries.emplace_back(value);
-                }
-            } else {
-                const auto name = value.substr(0, value.find('='));
-                if (name.empty() || std::isdigit(static_cast<unsigned char>(name.front()))
-                    || !std::ranges::all_of(name, [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; })) {
-                    std::println("Error: invalid macro name '{}' for '{}'", name, opt);
-                    return false;
-                }
-                if (platform == host_platform()) {
-                    context.defines.emplace_back(value);
+            for (const auto value : values.subspan(1)) {
+                if (opt == PublicLinkLibOptTag) {
+                    if (value.empty() || value.front() == '.' || value.ends_with(".lib")
+                        || !std::ranges::all_of(value, [](unsigned char ch) {
+                            return std::isalnum(ch) || ch == '_' || ch == '-' || ch == '+' || ch == '.';
+                        })) {
+                        std::println("Error: '{}' expects a bare library name, got '{}'", opt, value);
+                        return false;
+                    }
+                    auto& libraries = context.public_flags.libraries;
+                    if (platform == host_platform() && std::ranges::find(libraries, value) == libraries.end()) {
+                        libraries.emplace_back(value);
+                    }
+                } else {
+                    const auto name = value.substr(0, value.find('='));
+                    if (name.empty() || std::isdigit(static_cast<unsigned char>(name.front()))
+                        || !std::ranges::all_of(name, [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; })) {
+                        std::println("Error: invalid macro name '{}' for '{}'", name, opt);
+                        return false;
+                    }
+                    if (platform == host_platform()) {
+                        context.defines.emplace_back(value);
+                    }
                 }
             }
             continue;
         }
-        const bool header_only = opt == HeaderOnlyOptTag && source == "bspm.build target options";
+        const bool header_only = opt == HeaderOnlyOptTag && source == "target options";
         if (!header_only && !check_option(BuildOpts, opt)) {
             std::println("Error: Invalid option '{}' in {}", opt, source);
             return false;
@@ -4308,9 +4317,7 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
             }
             context.jobs = jobs;
         } else if (opt == CxxFlagOptTag || opt == LdFlagOptTag || opt == CompileFlagOptTag
-            || opt == LinkFlagOptTag || opt == PublicCompileFlagOptTag || opt == PublicLinkFlagOptTag
-            || opt == DefineOptTag || opt == IncludeOptTag
-            || opt == PublicIncludeOptTag || opt == SourceOptTag || opt == ExcludeOptTag) {
+            || opt == LinkFlagOptTag || opt == PublicCompileFlagOptTag || opt == PublicLinkFlagOptTag) {
             if (idx + 1 >= opts.size()) {
                 std::println("Error: Invalid option '{}' in {}, option didn't have parameter", opt, source);
                 return false;
@@ -4325,17 +4332,27 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
                 context.public_flags.link.emplace_back(value);
             } else if (opt == LdFlagOptTag || opt == LinkFlagOptTag) {
                 context.user_ld_flags.emplace_back(value);
-            } else if (opt == DefineOptTag) {
-                context.defines.emplace_back(value);
-            } else if (opt == IncludeOptTag) {
-                context.include_dirs.emplace_back(value);
-            } else if (opt == PublicIncludeOptTag) {
-                context.include_dirs.emplace_back(value);
-                context.public_include_dirs.emplace_back(value);
-            } else if (opt == SourceOptTag) {
-                context.source_filters.emplace_back(value);
-            } else {
-                context.exclude_filters.emplace_back(value);
+            }
+        } else if (opt == DefineOptTag || opt == IncludeOptTag || opt == PublicIncludeOptTag
+            || opt == SourceOptTag || opt == ExcludeOptTag) {
+            const auto values = take_option_values(opts, idx);
+            if (values.empty()) {
+                std::println("Error: '{}' requires at least one value in {}", opt, source);
+                return false;
+            }
+            for (const auto value : values) {
+                if (opt == DefineOptTag) {
+                    context.defines.emplace_back(value);
+                } else if (opt == IncludeOptTag || opt == PublicIncludeOptTag) {
+                    context.include_dirs.emplace_back(value);
+                    if (opt == PublicIncludeOptTag) {
+                        context.public_include_dirs.emplace_back(value);
+                    }
+                } else if (opt == SourceOptTag) {
+                    context.source_filters.emplace_back(value);
+                } else {
+                    context.exclude_filters.emplace_back(value);
+                }
             }
         }
     }
@@ -4365,6 +4382,7 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
     }
 
     project.root = config_path.parent_path();
+    const auto filename = config_path.filename().string();
 
     std::string line;
     std::size_t line_number = 0;
@@ -4376,7 +4394,7 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
             line.erase(continuation);
             std::string continued_line;
             if (!std::getline(file, continued_line)) {
-                std::println("Error: bspm.build line {} ends with a continuation", logical_line_number);
+                std::println("Error: {} line {} ends with a continuation", filename, logical_line_number);
                 return false;
             }
             ++line_number;
@@ -4385,7 +4403,7 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
         }
 
         bool ok = true;
-        auto tokens = tokenize_config_line(line, logical_line_number, ok);
+        auto tokens = tokenize_config_line(line, logical_line_number, filename, ok);
         if (!ok) {
             return false;
         }
@@ -4395,7 +4413,7 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
 
         if (tokens[0] == "project") {
             if (tokens.size() != 2) {
-                std::println("Error: bspm.build line {} expects 'project <name>'", line_number);
+                std::println("Error: {} line {} expects 'project <name>'", filename, logical_line_number);
                 return false;
             }
             project.name = tokens[1];
@@ -4404,7 +4422,7 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
 
         if (tokens[0] == "default") {
             if (tokens.size() != 2) {
-                std::println("Error: bspm.build line {} expects 'default <target>'", line_number);
+                std::println("Error: {} line {} expects 'default <target>'", filename, logical_line_number);
                 return false;
             }
             project.default_target = tokens[1];
@@ -4413,7 +4431,7 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
 
         if (tokens[0] == "common") {
             if (tokens.size() < 2) {
-                std::println("Error: bspm.build line {} expects 'common [options]'", line_number);
+                std::println("Error: {} line {} expects 'common [options]'", filename, logical_line_number);
                 return false;
             }
 
@@ -4423,12 +4441,12 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
         }
 
         if (tokens[0] != "target") {
-            std::println("Error: unknown bspm.build directive '{}' on line {}", tokens[0], line_number);
+            std::println("Error: unknown {} directive '{}' on line {}", filename, tokens[0], logical_line_number);
             return false;
         }
 
         if (tokens.size() < 3) {
-            std::println("Error: bspm.build line {} expects 'target <name> <path> [options]'", line_number);
+            std::println("Error: {} line {} expects 'target <name> <path> [options]'", filename, logical_line_number);
             return false;
         }
 
@@ -4438,11 +4456,13 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
 
         for (std::size_t idx = 3; idx < tokens.size(); ++idx) {
             if (tokens[idx] == DependsOptTag) {
-                if (idx + 1 >= tokens.size() || is_option_argument(tokens[idx + 1])) {
-                    std::println("Error: invalid '{}' on bspm.build line {}", DependsOptTag, line_number);
+                const auto values = take_option_values(tokens, idx);
+                if (values.empty()) {
+                    std::println("Error: '{}' requires at least one dependency in '{}' on line {}",
+                        DependsOptTag, config_path.string(), logical_line_number);
                     return false;
                 }
-                target.dependencies.push_back(tokens[++idx]);
+                target.dependencies.insert(target.dependencies.end(), values.begin(), values.end());
                 continue;
             }
 
@@ -4464,18 +4484,17 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project, c
 
     Context common_validation_context;
     auto common_option_views = build_option_views(project.common_build_options);
-    if (!apply_build_options(common_validation_context, common_option_views, "bspm.build common options")) {
+    if (!apply_build_options(common_validation_context, common_option_views, "common options")) {
+        std::println("Error: invalid common options in '{}'", config_path.string());
         return false;
     }
 
     for (auto& target : project.targets) {
         Context validation_context;
-        auto common_views = build_option_views(project.common_build_options);
         auto target_views = build_option_views(target.build_options);
-        if (!apply_build_options(validation_context, common_views, "bspm.build common options")) {
-            return false;
-        }
-        if (!apply_build_options(validation_context, target_views, "bspm.build target options")) {
+        if (!apply_build_options(validation_context, common_option_views, "common options")
+            || !apply_build_options(validation_context, target_views, "target options")) {
+            std::println("Error: invalid options for target '{}' in '{}'", target.name, config_path.string());
             return false;
         }
         target.test = validation_context.test;
@@ -4974,7 +4993,7 @@ auto parse_project_manifest(const fs::path& path, DependenciesConfig& config) ->
             return false;
         }
         bool ok = true;
-        const auto tokens = tokenize_config_line(line, logical_line_number, ok);
+        const auto tokens = tokenize_config_line(line, logical_line_number, "bspm.manifest", ok);
         if (!ok) {
             return false;
         }
@@ -5062,9 +5081,8 @@ auto parse_lock_config(const fs::path& path, LockConfig& lock) -> bool {
     std::size_t number = 0;
     while (std::getline(input, line)) {
         bool ok = true;
-        auto tokens = tokenize_config_line(line, ++number, ok);
+        auto tokens = tokenize_config_line(line, ++number, "bspm.lock", ok);
         if (!ok) {
-            std::println("Error: invalid quoting in bspm.lock on line {}", number);
             return false;
         }
         if (!tokens.empty()) {
@@ -5350,7 +5368,7 @@ auto write_lock_config(const fs::path& path, const LockConfig& lock, const LockE
 }
 
 auto validate_registry_config(const fs::path& registry_root, std::string& registry_name) -> bool {
-    const auto path = registry_root / "registry.bspm";
+    const auto path = registry_root / "bspm.registry";
     std::ifstream file { path };
     if (!file) {
         std::println("Error: registry does not contain '{}'", path.string());
@@ -5364,7 +5382,7 @@ auto validate_registry_config(const fs::path& registry_root, std::string& regist
     while (std::getline(file, line)) {
         ++line_number;
         bool ok = true;
-        const auto tokens = tokenize_config_line(line, line_number, ok);
+        const auto tokens = tokenize_config_line(line, line_number, "bspm.registry", ok);
         if (!ok) {
             return false;
         }
@@ -5376,13 +5394,13 @@ auto validate_registry_config(const fs::path& registry_root, std::string& regist
         } else if (tokens[0] == "format" && tokens.size() == 2 && format.empty()) {
             format = tokens[1];
         } else {
-            std::println("Error: invalid registry.bspm directive on line {}", line_number);
+            std::println("Error: invalid bspm.registry directive on line {}", line_number);
             return false;
         }
     }
 
     if (registry_name.empty() || format != "1") {
-        std::println("Error: registry.bspm must declare a registry name and 'format 1'");
+        std::println("Error: bspm.registry must declare a registry name and 'format 1'");
         return false;
     }
     return true;
@@ -5390,7 +5408,7 @@ auto validate_registry_config(const fs::path& registry_root, std::string& regist
 
 auto parse_registry_baseline(const fs::path& registry_root, std::unordered_map<std::string, std::string>& baseline)
     -> bool {
-    const auto path = registry_root / "baseline.bspm";
+    const auto path = registry_root / "bspm.baseline";
     std::ifstream file { path };
     if (!file) {
         std::println("Error: registry does not contain '{}'", path.string());
@@ -5402,7 +5420,7 @@ auto parse_registry_baseline(const fs::path& registry_root, std::unordered_map<s
     while (std::getline(file, line)) {
         ++line_number;
         bool ok = true;
-        const auto tokens = tokenize_config_line(line, line_number, ok);
+        const auto tokens = tokenize_config_line(line, line_number, "bspm.baseline", ok);
         if (!ok) {
             return false;
         }
@@ -5414,7 +5432,7 @@ auto parse_registry_baseline(const fs::path& registry_root, std::unordered_map<s
         bool has_revision = false;
         if (tokens.size() != 3 || tokens[0] != "package" || !valid_package_name(tokens[1])
             || baseline.contains(tokens[1]) || !exact_package_reference(tokens[2], version, revision, has_revision)) {
-            std::println("Error: baseline.bspm line {} expects a unique 'package <name> <version>'", line_number);
+            std::println("Error: bspm.baseline line {} expects a unique 'package <name> <version>'", line_number);
             return false;
         }
         baseline[tokens[1]] = tokens[2];
@@ -5434,12 +5452,12 @@ auto parse_package_metadata(const fs::path& path, PackageMetadata& metadata) -> 
     std::size_t line_number = 0;
     std::size_t logical_line_number = 0;
     bool line_ok = true;
-    while (read_continued_config_line(file, line, line_number, logical_line_number, "package.bspm", line_ok)) {
+    while (read_continued_config_line(file, line, line_number, logical_line_number, "bspm.package", line_ok)) {
         if (!line_ok) {
             return false;
         }
         bool ok = true;
-        const auto tokens = tokenize_config_line(line, logical_line_number, ok);
+        const auto tokens = tokenize_config_line(line, logical_line_number, "bspm.package", ok);
         if (!ok) {
             return false;
         }
@@ -5481,11 +5499,15 @@ auto parse_package_metadata(const fs::path& path, PackageMetadata& metadata) -> 
                 return false;
             }
         } else {
-            std::println("Error: invalid package.bspm directive on line {}", logical_line_number);
+            std::println("Error: invalid bspm.package directive on line {}", logical_line_number);
             return false;
         }
     }
 
+    if (metadata.build_location == "registry" && metadata.build_manifest != "bspm.recipe") {
+        std::println("Error: expected 'build registry bspm.recipe' for the package build recipe in '{}'", path.string());
+        return false;
+    }
     const auto recipe = metadata.build_manifest.lexically_normal();
     if (recipe.has_root_path() || (!recipe.empty() && *recipe.begin() == "..")) {
         std::println("Error: expected a package build recipe inside the package root in '{}'", path.string());
@@ -5870,7 +5892,7 @@ auto import_package_targets(ProjectConfig& project, const PackageMetadata& metad
             }
         }
 
-        // Legacy recipes declare their library edges in package.bspm, outside the target definition.
+        // Legacy recipes declare their library edges in bspm.package, outside the target definition.
         if (target.name == package_interface.default_target) {
             for (const auto& request : metadata.requirements) {
                 if (request.implicit_target) {
@@ -6016,7 +6038,7 @@ auto load_registry_package_candidates(const fs::path& registry_root, std::string
             continue;
         }
 
-        const auto metadata_path = it->path() / "package.bspm";
+        const auto metadata_path = it->path() / "bspm.package";
         if (package_file_type(metadata_path) == fs::file_type::not_found) {
             continue;
         }
@@ -6115,7 +6137,7 @@ auto record_package_resolution_failure(PackageResolutionFailure& failure, std::s
 auto normalize_registry_root(const fs::path& argument, fs::path& root) -> bool {
     root = fs::absolute(argument).lexically_normal();
     std::error_code ec;
-    if (fs::is_regular_file(root, ec) && root.filename() == "registry.bspm") {
+    if (fs::is_regular_file(root, ec) && root.filename() == "bspm.registry") {
         root = root.parent_path();
     }
     ec.clear();
@@ -6235,7 +6257,7 @@ auto resolve_package_graph(RegistryIndex& registry, const DependenciesConfig& de
               if (candidates->empty()) {
                   record_package_resolution_failure(resolution_failure, name, state.constraints.at(name),
                       pinned_version.empty() ? "package is not present in the registry"
-                                             : "missing package.bspm for the locked version");
+                                             : "missing bspm.package for the locked version");
                   return false;
               }
               const auto& constraints = state.constraints.at(name);
@@ -6379,7 +6401,7 @@ auto check_registry_tree(const RegistryIndex& registry, const std::string& revis
     if (revision.empty()) {
         return true;
     }
-    std::vector<fs::path> files { "registry.bspm", "baseline.bspm" };
+    std::vector<fs::path> files { "bspm.registry", "bspm.baseline" };
     for (const auto& candidate : solution.order) {
         const auto relative = candidate.metadata_path.lexically_relative(registry.root);
         files.push_back(relative);
@@ -6795,7 +6817,7 @@ auto stage_package_inputs(const ProjectConfig& project, const RegistryIndex& reg
         fs::create_directories(destination.parent_path(), ec);
         return !ec && fs::copy_file(file, destination, ec);
     };
-    if (!copy(registry.root / "registry.bspm") || !copy(registry.root / "baseline.bspm")) {
+    if (!copy(registry.root / "bspm.registry") || !copy(registry.root / "bspm.baseline")) {
         return false;
     }
     for (const auto& candidate : solution.order) {
@@ -7025,10 +7047,10 @@ auto create_target_context(const ProjectConfig& project, const TargetConfig& tar
 #endif
     auto common_options = build_option_views(target.common_build_options);
     auto config_options = build_option_views(target.build_options);
-    if (!apply_build_options(context, common_options, "bspm.build common options")) {
+    if (!apply_build_options(context, common_options, "common options")) {
         return false;
     }
-    if (!apply_build_options(context, config_options, "bspm.build target options")) {
+    if (!apply_build_options(context, config_options, "target options")) {
         return false;
     }
     if (!apply_build_options(context, cli_options, "command line")) {
@@ -7771,7 +7793,7 @@ auto remove_dependency_requirement(std::string_view contents, std::string_view p
         } while (continued);
 
         bool ok = true;
-        const auto tokens = tokenize_config_line(logical_line, logical_line_number, ok);
+        const auto tokens = tokenize_config_line(logical_line, logical_line_number, "bspm.manifest", ok);
         if (!ok) {
             return false;
         }
@@ -8019,7 +8041,7 @@ auto registry_package_names(const fs::path& registry_root, std::vector<std::stri
              packages_root, fs::directory_options::skip_permission_denied, ec }, end;
         !ec && it != end; it.increment(ec)) {
         std::error_code entry_ec;
-        if (!it->is_regular_file(entry_ec) || it->path().filename() != "package.bspm") {
+        if (!it->is_regular_file(entry_ec) || it->path().filename() != "bspm.package") {
             continue;
         }
 
@@ -8335,11 +8357,11 @@ auto package_metadata_path_from_argument(const fs::path& argument, fs::path& met
     metadata_path = fs::absolute(argument).lexically_normal();
     std::error_code ec;
     if (fs::is_directory(metadata_path, ec)) {
-        metadata_path /= "package.bspm";
+        metadata_path /= "bspm.package";
     }
     ec.clear();
-    if (!fs::is_regular_file(metadata_path, ec) || metadata_path.filename() != "package.bspm") {
-        std::println("Error: '{}' is not a package.bspm file or package version directory", argument.string());
+    if (!fs::is_regular_file(metadata_path, ec) || metadata_path.filename() != "bspm.package") {
+        std::println("Error: '{}' is not a bspm.package file or package version directory", argument.string());
         return false;
     }
     return true;
@@ -8349,7 +8371,7 @@ auto find_package_registry_root(const fs::path& metadata_path, fs::path& registr
     auto current = metadata_path.parent_path();
     while (!current.empty()) {
         std::error_code ec;
-        if (fs::is_regular_file(current / "registry.bspm", ec)) {
+        if (fs::is_regular_file(current / "bspm.registry", ec)) {
             registry_root = current;
             return true;
         }
@@ -8359,14 +8381,14 @@ auto find_package_registry_root(const fs::path& metadata_path, fs::path& registr
         }
         current = parent;
     }
-    std::println("Error: package '{}' is not inside a registry containing registry.bspm", metadata_path.string());
+    std::println("Error: package '{}' is not inside a registry containing bspm.registry", metadata_path.string());
     return false;
 }
 
 auto validate_package_metadata_placement(const fs::path& registry_root, const fs::path& metadata_path,
     const PackageMetadata& metadata) -> bool {
     const auto expected_path = fs::absolute(
-        registry_root / "packages" / fs::path { metadata.name } / metadata.version / "package.bspm")
+        registry_root / "packages" / fs::path { metadata.name } / metadata.version / "bspm.package")
                                    .lexically_normal();
     std::error_code ec;
     if (!fs::equivalent(metadata_path, expected_path, ec)) {
@@ -8380,7 +8402,7 @@ auto validate_package_metadata_placement(const fs::path& registry_root, const fs
 // Keep comments, spacing, the UTF-8 BOM and line endings of the existing baseline.
 auto prepare_baseline(const RegistryIndex& registry, const DependenciesConfig& manifest,
     const fs::path& output) -> bool {
-    std::ifstream input { registry.root / "baseline.bspm", std::ios::binary };
+    std::ifstream input { registry.root / "bspm.baseline", std::ios::binary };
     std::ofstream file { output, std::ios::binary };
     const auto pin = manifest.version + "#0";
     bool replaced = false;
@@ -8425,7 +8447,7 @@ auto prepare_publish_recipe(const fs::path& path, std::string& recipe) -> bool {
     bool present = false;
     if (package_file_type(path) != fs::file_type::regular || !parse_project_config(path, author)
         || !read_text_file_if_present(path, present, recipe) || !present || author.default_target.empty()) {
-        std::println("Error: expected a build.bspm recipe with a default target at '{}'", path.string());
+        std::println("Error: expected bspm.recipe with a default target at '{}'", path.string());
         return false;
     }
 
@@ -8618,7 +8640,7 @@ auto publish_command(std::span<const std::string_view> args) -> bool {
     const auto relative = fs::path { "packages" } / name / manifest.version;
     const auto destination = registry.root / relative;
     const auto directory = destination.parent_path();
-    const auto baseline_path = registry.root / "baseline.bspm";
+    const auto baseline_path = registry.root / "bspm.baseline";
     if (fs::weakly_canonical(directory) != directory || fs::canonical(baseline_path) != baseline_path
         || package_file_type(baseline_path) != fs::file_type::regular) {
         std::println("Error: refusing to publish through a redirected registry path");
@@ -8640,11 +8662,11 @@ auto publish_command(std::span<const std::string_view> args) -> bool {
         }
     }
     std::string recipe;
-    if (!prepare_publish_recipe(root / "build.bspm", recipe)) {
+    if (!prepare_publish_recipe(root / "bspm.recipe", recipe)) {
         return false;
     }
     auto record = std::format("package {}\nversion {}\npackage-revision 0\n\nsource git {}\nsource-revision {}\n\n"
-                              "build registry build.bspm\n", name, manifest.version, url, commit);
+                              "build registry bspm.recipe\n", name, manifest.version, url, commit);
     for (const auto& request : manifest.requirements) {
         record += "require " + request.name;
         if (!request.version.empty()) {
@@ -8654,15 +8676,15 @@ auto publish_command(std::span<const std::string_view> args) -> bool {
     }
 
     const auto entry = stage.path / relative;
-    const auto metadata_path = entry / "package.bspm";
+    const auto metadata_path = entry / "bspm.package";
     fs::create_directories(entry);
     const auto repo = mirrors.empty() ? root : fs::canonical(mirrors / name);
     if (!write_text_file_atomically(metadata_path, record, "package record")
-        || !write_text_file_atomically(entry / "build.bspm", recipe, "build recipe")
+        || !write_text_file_atomically(entry / "bspm.recipe", recipe, "build recipe")
         || !validate_publish_entry(stage.path, metadata_path, repo, registry)) {
         return false;
     }
-    const auto updated = stage.path / "baseline.bspm";
+    const auto updated = stage.path / "bspm.baseline";
     std::unordered_map<std::string, std::string> pins;
     if (baseline && (!prepare_baseline(registry, manifest, updated)
         || !parse_registry_baseline(stage.path, pins) || pins[name] != manifest.version + "#0")) {
@@ -8671,7 +8693,7 @@ auto publish_command(std::span<const std::string_view> args) -> bool {
     }
 
     if (dry_run) {
-        std::println("Would publish '{}'\npackage.bspm\n{}\nbuild.bspm\n{}", destination.string(), record, recipe);
+        std::println("Would publish '{}'\nbspm.package\n{}\nbspm.recipe\n{}", destination.string(), record, recipe);
         if (baseline) {
             std::println("Would set baseline: package {} {}#0", name, manifest.version);
         }
@@ -8787,7 +8809,7 @@ auto discover_registry_package_versions(RegistryIndex& registry,
              packages_root, fs::directory_options::skip_permission_denied, ec }, end;
         !ec && it != end; it.increment(ec)) {
         std::error_code entry_ec;
-        if (!it->is_regular_file(entry_ec) || it->path().filename() != "package.bspm") {
+        if (!it->is_regular_file(entry_ec) || it->path().filename() != "bspm.package") {
             continue;
         }
 

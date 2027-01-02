@@ -26,7 +26,7 @@ resolves source packages from a registry. Start with
 | --- | --- |
 | `bspm.build` | Optional target definitions and shared build options |
 | `bspm.manifest` | Package name, version, optional registry and direct `require` entries |
-| `build.bspm` | Author's package recipe for local publishing |
+| `bspm.recipe` | Author's package recipe for local publishing |
 | `bspm.lock` | Generated registry, package recipe and source revision pins for the consumer |
 | `build/` | Generated outputs for each target, organized by compiler and build mode |
 | `.bspm/` | Generated registry and package caches; keep out of source control |

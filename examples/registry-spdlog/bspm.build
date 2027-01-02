@@ -1,4 +1,4 @@
 project registry-spdlog
 default app
 
-target app app --bin -o registry-spdlog --depends @fmt --depends @spdlog
+target app app --bin -o registry-spdlog --depends @fmt @spdlog

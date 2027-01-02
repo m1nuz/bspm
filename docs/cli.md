@@ -42,7 +42,7 @@ Quote paths or constraints containing spaces.
 | `bspm info <package> [-C <project-dir>]` | Show available versions and package metadata |
 | `bspm outdated [-C <project-dir>]` | Compare locked, compatible, and latest stable versions |
 | `bspm publish [dir\|-C <dir>] --registry <path> --source <https-url> --source-revision <commit> [--source-dir <path>] [--baseline] [--dry-run]` | [Publish a new version locally](registries.md#publish-a-version) from a pinned Git tree |
-| `bspm package validate [package-dir\|package.bspm]` | Validate a registry package version and its dependencies |
+| `bspm package validate [package-dir\|bspm.package]` | Validate a registry package version and its dependencies |
 | `bspm registry validate [registry-dir]` | Validate a registry, its baselines, and all package versions |
 | `bspm help [command]` | Show general or command-specific help |
 | `bspm version` | Show the bspm version |
@@ -79,12 +79,18 @@ is covered in [registry authoring](registries.md#validate-packages-and-registrie
 | `--ldflag <flag>`, `--link-flag <flag>` | Add a private linker flag |
 | `--public-compile-flag <flag>` | Compile this target and its dependents with the flag |
 | `--public-link-flag <flag>` | Pass the flag to this target's link step and dependent link steps |
-| `--define <name[=value]>` | Add a preprocessor definition; repeatable |
-| `--include <dir>` | Add an include directory; repeatable |
-| `--public-include <dir>` | Add an include directory and export it to dependents; repeatable |
-| `--source <path>` | Restrict discovery to a file or directory; repeatable |
-| `--exclude <path>` | Exclude a file or directory from discovery; repeatable |
+| `--define <name[=value]>...` | Add preprocessor definitions |
+| `--include <dir>...` | Add include directories |
+| `--public-include <dir>...` | Add include directories and export them to dependents |
+| `--source <path>...` | Restrict discovery to the listed files and directories |
+| `--exclude <path>...` | Exclude files and directories from discovery |
 | `-v` | Print commands during the build |
+
+An ellipsis means one or more values. A list ends at the next argument
+starting with `-` or at the end of the command. Repeated lists accumulate
+in order. Quote paths containing spaces. Raw compiler and linker options
+still take a single argument, which can itself start with `-`.
+The separate `publish --source` option takes one repository URL.
 
 Compiler aliases are `gcc` for `g++`, `clang` for `clang++`, and `cl` or
 `cl.exe` for `msvc`. Compiler selection takes one of these names, not an
@@ -97,7 +103,7 @@ Windows or `a.out` on Unix-like systems. See
 [output naming](usage.md#build-executables-and-libraries) for library names and
 names supplied with `-o`.
 
-`--depends <target>` is a `bspm.build` target option, not a CLI build flag.
+Use `--depends <target>...` on a target line in `bspm.build` or `bspm.recipe`.
 See [target dependencies](projects.md#target-dependencies).
 
 For host-specific system libraries and private definitions, use

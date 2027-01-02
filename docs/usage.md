@@ -163,11 +163,18 @@ library target. Use `--exclude` for previously ignored C sources
 you want to keep out of the build.
 
 Use `--source` to select files or directories, and `--exclude` to omit them.
-Paths are relative to the target root; repeat the flags for multiple paths:
+Paths are relative to the target root. List one or more paths after each
+option. A directory includes its subtree. Use explicit filenames when
+only some files in a directory belong to the target.
 
 ```console
-bspm build hello --source src --source modules --exclude src/generated
+bspm build hello --source src modules --exclude src/generated src/tools
+bspm build hello --source main.cpp "extra file.cpp" --include include generated
 ```
+
+You can repeat a list option. Exclusions apply across all source lists.
+A path that starts with a dash needs a directory prefix such as `./-test.cpp`.
+BSPM treats paths literally and does no glob expansion.
 
 ## Use C++ modules
 

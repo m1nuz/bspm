@@ -12,28 +12,33 @@
 
 ## Registry layout
 
+**Breaking change for 0.3.0.** Use a CLI and registry from the same layout.
+The development CLI requires the following filenames and provides no fallback
+to the 0.2.0 layout. Existing project files keep their names. Regenerate
+locks against the new registry after updating any exact recipe revisions.
+
 A registry is a Git repository containing registry metadata, baseline package
 versions, and versioned package recipes. A minimal layout is:
 
 ```text
 my-registry/
-├── registry.bspm
-├── baseline.bspm
+├── bspm.registry
+├── bspm.baseline
 └── packages/
     └── answer/
         └── 1.0.0/
-            ├── package.bspm
-            └── build.bspm
+            ├── bspm.package
+            └── bspm.recipe
 ```
 
-Name the registry and declare its format in `registry.bspm`:
+Name the registry and declare its format in `bspm.registry`:
 
 ```text
 registry my-registry
 format 1
 ```
 
-Select the version used by an unconstrained `require answer` in `baseline.bspm`:
+Select the version used by an unconstrained `require answer` in `bspm.baseline`:
 
 ```text
 package answer 1.0.0#0
@@ -45,7 +50,7 @@ for configuring a consumer.
 
 ## Package metadata and build recipes
 
-Each version has a `packages/<name>/<version>/package.bspm` file. For example:
+Each version has a `packages/<name>/<version>/bspm.package` file. For example:
 
 ```text
 package answer
@@ -55,7 +60,7 @@ package-revision 0
 source git <source-repository-url>
 source-revision <full-git-commit>
 
-build registry build.bspm
+build registry bspm.recipe
 
 default-target answer
 export-target answer
@@ -66,12 +71,15 @@ Git repository and full source commit hash. The package name and version must
 match their directory names. `package-revision` identifies the recipe revision
 separately from the upstream source version.
 
-`build registry build.bspm` loads a recipe beside `package.bspm`. To use a
+`build registry bspm.recipe` loads a recipe beside `bspm.package`. To use a
 recipe from the pinned source checkout instead, specify `build source bspm.build`.
-Both recipes use the normal [project configuration syntax](projects.md).
+Both recipes use the same [project configuration syntax](projects.md).
+Registry-owned recipes must use the exact name `bspm.recipe`. An explicit
+file list such as `--source src/format.cc src/os.cc` keeps unrelated
+upstream tools and tests out of the library.
 
 For a source repository containing `src/answer.cppm` and an `include/`
-directory, a registry-owned `build.bspm` can contain:
+directory, a registry-owned `bspm.recipe` can contain:
 
 ```text
 project answer
@@ -97,7 +105,7 @@ target json . --header-only --public-include include
 ```
 
 Packages can declare transitive dependencies with `require` directives in
-`package.bspm`, using the same [constraints](packages.md#declare-requirements-and-version-constraints)
+`bspm.package`, using the same [constraints](packages.md#declare-requirements-and-version-constraints)
 as `bspm.manifest`. Their build targets choose which dependencies to consume with
 `--depends @package` or `--depends package::target`.
 
@@ -139,8 +147,8 @@ target app app --bin -o demo --depends answer::answer
 
 ## Publish a version
 
-Start with an existing local registry containing `registry.bspm` and
-`baseline.bspm`. The baseline can be empty. In your author directory,
+Start with an existing local registry containing `bspm.registry` and
+`bspm.baseline`. The baseline can be empty. In your author directory,
 create `bspm.manifest` with the package identity and any direct constraints.
 
 ```text
@@ -150,8 +158,8 @@ version 2.0.0
 require base ^1.0.0
 ```
 
-Create the registry recipe as `build.bspm`. The filename differs from
-the local project file `bspm.build`. This example assumes the registry
+Use `bspm.build` for local development and `bspm.recipe` to describe
+the library targets to publish. This example assumes the registry
 already provides a compatible `base` package with a default target.
 
 ```text
@@ -177,7 +185,7 @@ files. Omit `--baseline` to leave the current default unchanged.
   must omit credentials, query strings and fragments.
 - The explicit registry controls resolution. Publishing leaves the author's
   lockfile untouched and preserves the manifest's `require` constraints.
-- Write the desired `--depends` edges in `build.bspm`. The published recipe
+- Write the desired `--depends` edges in `bspm.recipe`. The published recipe
   retains the exact target selections and comments in that file.
 - Each target must be a library with sources or exported header-only
   include directories inside the pinned tree.
@@ -185,8 +193,8 @@ files. Omit `--baseline` to leave the current default unchanged.
   with multiple targets. Publishing checks local inputs and resolves
   metadata without downloading dependencies or running a compiler.
 
-The new directory `packages/math/2.0.0/` contains `package.bspm` and
-`build.bspm` at package revision zero. Existing version directories
+The new directory `packages/math/2.0.0/` contains `bspm.package` and
+`bspm.recipe` at package revision zero. Existing version directories
 are protected, even if empty. BSPM reserves `.bspm.publish.tmp` in
 the registry during a write. If a requested baseline replacement fails,
 it tries to roll back the version. After an interruption inspect the
@@ -203,7 +211,7 @@ or metadata file:
 
 ```console
 bspm package validate packages/answer/1.0.0
-bspm package validate packages/answer/1.0.0/package.bspm
+bspm package validate packages/answer/1.0.0/bspm.package
 ```
 
 Package validation finds the containing registry and checks:
@@ -221,7 +229,7 @@ bspm registry validate .
 bspm registry validate path/to/my-registry
 ```
 
-Registry validation additionally checks `registry.bspm`, every baseline
+Registry validation additionally checks `bspm.registry`, every baseline
 reference, every indexed package version, and each version's independently
 resolvable dependency graph. It exits nonzero on the first error and prints
 package and version counts on success.

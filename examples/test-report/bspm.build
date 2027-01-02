@@ -2,8 +2,8 @@ project test-report
 default app
 
 target stats stats --lib -o stats
-target report report --lib -o report --public-include . --depends stats --depends @nlohmann-json --depends @fmt
-target app app --bin -o test-report --depends report --depends @spdlog
+target report report --lib -o report --public-include . --depends stats @nlohmann-json @fmt
+target app app --bin -o test-report --depends report @spdlog
 
 target stats-tests tests/stats --test --depends stats
 target report-tests tests/report --test --depends report

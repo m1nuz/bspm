@@ -26,6 +26,13 @@
 
 ## Add a package to a folder project
 
+The development CLI requires the [new registry layout](registries.md#registry-layout).
+The published 0.2.0 example locks still reference the previous layout.
+For local testing, use a fresh copy, select the new registry with `--registry`
+and match exact requirements to the revisions in `bspm.baseline`.
+Generate a fresh lock with `bspm lock --registry <path>` before installing
+with `bspm install --locked --registry <path>`.
+
 Both simple folders and configured projects can consume source packages from
 the central [bspm registry](https://github.com/m1nuz/bspm-registry) or a local
 registry. Git is required when fetching a registry or package source.
@@ -547,7 +554,7 @@ that require changing a constraint.
 
 `bspm` resolves one compatible version per package, preferring newer compatible
 versions and backtracking when transitive constraints conflict. It validates
-`package.bspm`, checks out the full Git `source-revision`, and imports either
+`bspm.package`, checks out the full Git `source-revision`, and imports either
 the source-owned or registry-owned build recipe into the project graph.
 
 | Directory | Contents |
