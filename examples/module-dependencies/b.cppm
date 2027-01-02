@@ -9,6 +9,6 @@ export namespace io
 {
     void print(floatlike auto x)
     {
-        printf("%f\n", static_cast<float>(x));
+        std::fprintf(stdout, "%f\n", static_cast<float>(x));
     }
 }

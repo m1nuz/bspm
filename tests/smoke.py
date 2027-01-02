@@ -456,6 +456,8 @@ def assert_cli_basics(bspm: Path, toolchain: Toolchain) -> None:
     doctor_result = run([bspm, "doctor", "-c", toolchain.bspm_selector])
     expect("bspm doctor" in doctor_result.stdout, "doctor output should include command title")
     expect("profile:" in doctor_result.stdout, "doctor output should include selected profile")
+    module_flag = {"gcc": "-fmodules", "clang": "-fmodule-file", "msvc": "/reference"}[toolchain.name]
+    expect(module_flag in doctor_result.stdout, "doctor should describe the active compiler's module flags")
     if toolchain.name == "msvc" and os.environ.get("VSCMD_VER"):
         expect("[ok] Visual Studio developer environment: already active" in doctor_result.stdout,
                "doctor should recognize the active Visual Studio developer shell")
@@ -1751,6 +1753,18 @@ def assert_nested_module_binary(bspm: Path, workspace: Path, toolchain: Toolchai
     expect(result.stdout.strip() == "nested-module: 42", "nested module binary should run")
 
 
+def assert_release_module_example(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    # GCC 15.2 on Ubuntu hit an internal compiler error only with optimization enabled.
+    example = workspace / "module-dependencies"
+    shutil.copytree(ROOT / "examples/module-dependencies", example, ignore=shutil.ignore_patterns("build"))
+    build = build_command(bspm, toolchain, example, "--release", "-j", "2", "-v")
+    run(build)
+    output = run([bspm, "run", example]).stdout.strip()
+    # The example adds a platform-specific rand() value to the result.
+    expect(float(output) >= 644, output)
+    expect("command:" not in run(build).stdout, "reuse optimized named modules and header units")
+
+
 def assert_parallel_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     fixture = copy_fixture("multi-source", workspace)
     run(build_command(bspm, toolchain, fixture, "-j", "2"))
@@ -2219,6 +2233,93 @@ def assert_project_build_run_and_clean(bspm: Path, workspace: Path, toolchain: T
     expect(not (fixture / "app" / "build").exists(), "clean all should remove app build dir")
 
 
+def assert_package_modules(bspm: Path, workspace: Path, toolchain: Toolchain, level: Level) -> None:
+    registry = workspace / "module-registry"
+    registry.mkdir()
+    (registry / "registry.bspm").write_text("registry modules\nformat 1\n")
+    baseline = registry / "baseline.bspm"
+
+    def publish_basis(version: str, seed: int) -> None:
+        source = workspace / "basis-source"
+        source.mkdir(exist_ok=True)
+        (source / "basis.cppm").write_text(
+            f"export module demo.basis;\nexport constexpr int seed() {{ return {seed}; }}\n"
+        )
+        write_semver_registry_package(registry, source, commit_fixture(source), "basis", version, [])
+        (registry / f"packages/basis/{version}/build.bspm").write_text(
+            "target core . --lib -o basis --source basis.cppm\n"
+        )
+        baseline.write_text(f"package basis {version}#0\npackage calc 1.0.0#0\n")
+        commit_fixture(registry)
+
+    calc = workspace / "calc-source"
+    calc.mkdir()
+    (calc / "calc.cppm").write_text(
+        "export module demo.calc;\nexport import demo.basis;\nexport int total() { return seed() + 2; }\n"
+    )
+    write_semver_registry_package(registry, calc, commit_fixture(calc), "calc", "1.0.0", [("basis", "^1.0.0")])
+    (registry / "packages/calc/1.0.0/build.bspm").write_text(
+        "target core . --lib -o calc --source calc.cppm --depends @basis\n"
+    )
+    publish_basis("1.0.0", 40)
+
+    project = workspace / "module-app"
+    (project / "app").mkdir(parents=True)
+    (project / "other").mkdir()
+    (project / "other/other.cpp").write_text("int main() {}\n")
+    (project / "app/main.cpp").write_text(
+        'import demo.calc;\n#include <cstdio>\nint main() { std::printf("%d %d\\n", seed(), total()); }\n'
+    )
+    (project / "bspm.manifest").write_text(
+        f'format 1\npackage demo\nversion 0.1.0\nregistry "{registry.as_uri()}"\nrequire calc\n'
+    )
+    (project / "bspm.build").write_text(
+        "default app\ntarget app app --depends @calc\ntarget other other -o unrelated\n"
+    )
+    run([bspm, "install"], cwd=project)
+    flags = ["--locked", "--offline", "-c", toolchain.bspm_selector]
+    graph = run([bspm, "graph", "app", *flags], cwd=project).stdout
+    expect("target order: basis::core calc::core app" in graph, graph)
+    expect("module imports: demo.basis" in graph and "module imports: demo.calc" in graph, graph)
+    consumer = graph.partition("target: app\n")[2]
+    expect("module provider: demo.basis from basis::core" in consumer, graph)
+    expect("module provider: demo.calc from calc::core" in consumer, graph)
+    expect("module provider:" not in run([bspm, "graph", "other", *flags], cwd=project).stdout,
+           "an independent target must not inherit package modules")
+
+    # A local interface must not overwrite a transitive provider in GCC's shared module cache.
+    duplicate = project / "app/duplicate.cppm"
+    duplicate.write_text("export module demo.basis;\n")
+    for cmd in (["graph"], ["build", "--dry-run"], ["compile-commands"]):
+        error = run([bspm, *cmd, *flags], cwd=project, expected=1).stdout
+        expect("defines module 'demo.basis' already provided by a dependency" in error, error)
+    duplicate.unlink()
+    if level == "core":
+        return
+
+    lock = project / "bspm.lock"
+    original = lock.read_bytes()
+    run([bspm, "install", "--prebuild", *flags], cwd=project)
+    expect(lock.read_bytes() == original, "prebuilding both packages must preserve the lock")
+    build = [bspm, "build", "all", "-v", "-j", "2", *flags]
+
+    def check_build(version: str, expected: str) -> str:
+        pinned = lock.read_bytes()
+        expect(f"package basis {version}#0 " in pinned.decode(), "check the transitive provider pin")
+        output = run(build, cwd=project).stdout
+        expect(run([bspm, "run", "app"], cwd=project).stdout.strip() == expected, output)
+        expect("command:" not in run(build, cwd=project).stdout, "unchanged module graph should be reusable")
+        expect(lock.read_bytes() == pinned, "offline module builds must preserve the lock")
+        return output
+
+    check_build("1.0.0", "40 42")
+    publish_basis("1.1.0", 41)
+    run([bspm, "update", "calc"], cwd=project)
+    changed = check_build("1.1.0", "41 43")
+    expect("up to date: other.cpp" in changed and "up to date: unrelated" in changed, changed)
+    expect("up to date: main.cpp" not in changed, changed)
+
+
 def assert_transitive_library_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     registry = workspace / "library-registry"
     registry.mkdir()
@@ -2587,6 +2688,7 @@ def main() -> int:
         assert_shared_target_paths(bspm, workspace, toolchain)
         assert_c_sources(bspm, workspace, toolchain)
         assert_platform_linking(bspm, workspace, toolchain)
+        assert_package_modules(bspm, workspace, toolchain, level)
         assert_object_paths(bspm, workspace, toolchain, level)
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)
@@ -2602,6 +2704,7 @@ def main() -> int:
             if toolchain.name == "gcc":
                 assert_gcc_header_unit_incremental_build(bspm, workspace, toolchain)
             assert_nested_module_binary(bspm, workspace, toolchain)
+            assert_release_module_example(bspm, workspace, toolchain)
             assert_parallel_build(bspm, workspace, toolchain)
             assert_generated_headers(bspm, workspace, toolchain)
             assert_user_build_options(bspm, workspace, toolchain)

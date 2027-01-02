@@ -1,6 +1,8 @@
 ## Unreleased
 
 ### Added
+- `bspm graph` identifies the targets that supply [modules across package
+  dependencies](docs/packages.md#import-modules-across-packages).
 - [Platform-specific target settings](docs/projects.md#platform-specific-linking)
   for Windows and Linux, with a [raylib example](docs/packages.md#link-raylib).
 - [C17 source support](docs/usage.md#discover-sources) for mixed targets and
@@ -16,6 +18,10 @@
   fmt installation between the application and spdlog.
 
 ### Changed
+- Reject a module interface that duplicates a dependency's module name
+  during planning, before the two interfaces can share a compiler cache.
+- The optimized [module example](examples/module-dependencies) avoids
+  a GCC 15.2 internal compiler error on Ubuntu.
 - MSVC builds default to [UTF-8](docs/usage.md#choose-a-compiler-and-build-mode)
   for source and execution so fmt can compile on Windows. Explicit
   charset flags take precedence.

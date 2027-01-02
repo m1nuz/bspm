@@ -6,6 +6,7 @@
 
 - [Add a package to a folder project](#add-a-package-to-a-folder-project)
 - [Use packages in configured projects](#use-packages-in-configured-projects)
+- [Import modules across packages](#import-modules-across-packages)
 - [Use a header-only package](#use-a-header-only-package)
 - [Expose GLM through a library](#expose-glm-through-a-library)
 - [Share fmt with spdlog](#share-fmt-with-spdlog)
@@ -90,6 +91,50 @@ bspm run app
 
 See the [registry-package example](../examples/registry-package) for a complete
 application using an exact fmt package version.
+
+## Import modules across packages
+
+Package names select targets. C++ imports use the module names declared
+in the sources. The [smoke test](../tests/smoke.py) builds this example
+using two temporary local packages, `basis` and `calc`.
+
+The `basis` package builds `basis.cppm` as a static library.
+
+```cpp
+export module demo.basis;
+export constexpr int seed() { return 40; }
+```
+
+The `calc` package record declares `require basis ^1.0.0`. Its recipe
+selects the default target of `basis` as a dependency.
+
+```text
+target core . --lib -o calc --source calc.cppm --depends @basis
+```
+
+In `calc.cppm`, re-export the provider so application code can call
+`seed()` as well as `total()`.
+
+```cpp
+export module demo.calc;
+export import demo.basis;
+export int total() { return seed() + 2; }
+```
+
+The application needs only `require calc` in its manifest and
+`target app app --depends @calc` in its build file. Its `app/main.cpp`
+can use both functions with a single import.
+
+```cpp
+import demo.calc;
+int main() { return total() == seed() + 2 ? 0 : 1; }
+```
+
+After installation, `bspm graph app --locked --offline` lists the order
+`basis::core calc::core app`. Under `app`, the `module provider` lines show
+both available modules. The per-file `module imports` line shows only
+`demo.calc`. Each module name must have a single provider in that
+dependency chain. Put each declaration and import on its own line.
 
 ## Use a header-only package
 

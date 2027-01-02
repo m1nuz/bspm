@@ -690,7 +690,7 @@ auto doctor_command(Context& context) -> bool {
         check_tool("C++ compiler", context.cpp_c);
         check_tool("C compiler", context.cc);
         check_tool("static library archiver", "ar");
-        print_doctor_check("note", "modules", "Clang C++ module support is enabled with -fprebuilt-module-path");
+        print_doctor_check("note", "modules", "BSPM passes named module dependencies to Clang with -fmodule-file");
     } else {
         const auto cl_path = find_executable_on_path("cl.exe");
         if (!cl_path.empty()) {
@@ -719,7 +719,7 @@ auto doctor_command(Context& context) -> bool {
         } else {
             print_doctor_check("warn", "Visual Studio developer environment", "VsDevCmd.bat was not found");
         }
-        print_doctor_check("note", "modules", "MSVC module support is enabled with /interface and /ifcSearchDir");
+        print_doctor_check("note", "modules", "BSPM passes named module dependencies to MSVC with /reference");
     }
 
     if (context.verbose && (!context.msvc_dev_cmd.empty() || !find_executable_on_path(context.cpp_c).empty())) {
@@ -1881,6 +1881,11 @@ auto sort_units_by_dependency(Context& context) -> bool {
 
         if (importable_module_to_unit.contains(unit.module_name)) {
             std::println("Error: importable module '{}' is defined more than once", unit.module_name);
+            return false;
+        }
+        if (context.dependency_module_artifacts.contains(unit.module_name)) {
+            std::println("Error: '{}' defines module '{}' already provided by a dependency",
+                unit.file_name, unit.module_name);
             return false;
         }
 
@@ -7436,9 +7441,12 @@ auto graph_project(const ProjectConfig& source_project, std::span<const std::str
         }
         std::println("");
 
+        TargetArtifacts planned_artifacts;
+        std::unordered_map<fs::path, std::string_view> providers;
         for (const auto* target : order.targets) {
             Context target_context;
-            if (!create_target_context(project, *target, order.options_for(*target, cli_options), target_context)) {
+            if (!create_target_context(project, *target, order.options_for(*target, cli_options), target_context)
+                || !collect_target_dependency_artifacts(project, *target, planned_artifacts, target_context)) {
                 return false;
             }
 
@@ -7452,6 +7460,14 @@ auto graph_project(const ProjectConfig& source_project, std::span<const std::str
 
             if (!graph_command(target_context, project.root / target->path, target->name)) {
                 return false;
+            }
+            for (const auto& [name, path] : ordered_dependency_module_artifacts(target_context)) {
+                std::println("module provider: {} from {}", name, providers.at(path));
+            }
+            auto& artifacts = planned_artifacts[target->name];
+            artifacts = collect_built_target_artifacts(target_context);
+            for (const auto& [name, path] : artifacts.module_artifacts) {
+                providers.emplace(path, target->name);
             }
         }
     }

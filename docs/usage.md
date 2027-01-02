@@ -182,6 +182,19 @@ alone can build without that flag. The Ubuntu fmt consumer check covers
 this ordinary C++ path. Module and header-unit support depend on the
 compiler and standard library.
 
+On Ubuntu with Clang 21 and libstdc++ 15, use the matching source
+for the `std-module` example if `doctor` cannot locate it.
+
+```sh
+export BSPM_STD_MODULE=/usr/include/c++/15/bits/std.cc
+bspm doctor -c clang++ -v
+bspm build examples/std-module -c clang++
+```
+
+Adjust the path for your installed library. Ordinary named modules
+and header units do not need this setting. See also
+[importing modules across packages](packages.md#import-modules-across-packages).
+
 The [module-partitions example](../examples/module-partitions) separates these
 forms into individual files:
 
