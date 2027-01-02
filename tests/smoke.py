@@ -30,6 +30,10 @@ class Toolchain:
     app_name: str
     build_driver: str
 
+    @property
+    def object_suffix(self) -> str:
+        return ".obj" if self.name == "msvc" else ".o"
+
 
 def host_executable_suffix() -> str:
     return ".exe" if os.name == "nt" else ""
@@ -1203,9 +1207,12 @@ def assert_package_publish(bspm: Path, workspace: Path, toolchain: Toolchain, le
     base = sources / "base"
     (base / "include").mkdir(parents=True)
     (base / "include/base.hpp").write_text("int base();\n")
-    (base / "base.cpp").write_text("int base() { return 40; }\n")
+    (base / "base.cc").write_text("int value() { return 40; }\n")
+    (base / "base.cpp").write_text("int value(); int base() { return value(); }\n")
     (base / "bspm.manifest").write_text("format 1\npackage base\nversion 1.2.0\n")
-    (base / "build.bspm").write_text("target base . --lib -o base --source base.cpp --public-include include\n")
+    (base / "build.bspm").write_text(
+        "target base . --lib -o base --source base.cc --source base.cpp --public-include include\n"
+    )
     base_pin = commit_fixture(base)
     (base / "base.cpp").write_text("#error ignore working tree\n")
     run([bspm, "publish", "--registry", registry, "--baseline", "--source", "https://example.invalid/base.git",
@@ -1500,6 +1507,51 @@ def assert_parallel_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> 
         expect("provider is missing" in missing.stdout, "a stale GCM must not supply a removed module")
 
 
+def assert_object_paths(bspm: Path, workspace: Path, toolchain: Toolchain, level: Level) -> None:
+    for jobs in ("1", "2"):
+        fixture = copy_fixture("multi-source", workspace, suffix=f"-object-paths-{jobs}")
+        (fixture / "main.cpp").rename(fixture / "part.cpp")
+        (fixture / "value.cpp").rename(fixture / "part.cc")
+        run([bspm, "compile-commands", fixture, "-c", toolchain.bspm_selector])
+        entries = json.loads((fixture / "compile_commands.json").read_text())
+        objects = {Path(e["file"]).name: Path(e["output"]) for e in entries}
+        expect(set(objects) == {"part.cc", "part.cpp"} and len(set(objects.values())) == 2,
+               "same-stem sources need distinct object paths")
+        for entry in entries:
+            name = Path(entry["file"]).name + toolchain.object_suffix
+            expect(Path(entry["output"]).name == name and name + ".d" in entry["command"],
+                   "each object and dependency report must retain the source extension")
+        if level == "core":
+            return
+
+        if jobs == "2":
+            # Simulate a profile left behind by the old compiler plan.
+            legacy = fixture / "build" / toolchain.profile / ("part" + toolchain.object_suffix)
+            legacy.parent.mkdir(parents=True, exist_ok=True)
+            legacy.write_bytes(b"obsolete object")
+            Path(str(legacy) + ".d").write_text("obsolete report\n")
+
+        build = build_command(bspm, toolchain, fixture, "-j", jobs, "-v")
+        run(build)
+        expect(run([bspm, "run", fixture]).stdout.strip() == "multi-source: 7", "link both same-stem sources")
+        for obj in objects.values():
+            expect(obj.is_file() and Path(str(obj) + ".d").is_file(), "build the planned object and report")
+
+        for edited, other, before, after, expected in (
+            ("part.cc", "part.cpp", "return 7", "return 40", "multi-source: 40"),
+            ("part.cpp", "part.cc", "value());", "value() + 2);", "multi-source: 42"),
+        ):
+            source = fixture / edited
+            original = source.read_text()
+            source.write_text(original.replace(before, after))
+            stamp = objects[other].stat().st_mtime_ns
+            changed = run(build)
+            expect(f"up to date: {edited}" not in changed.stdout and f"up to date: {other}" in changed.stdout
+                   and objects[other].stat().st_mtime_ns == stamp, f"only recompile {edited}")
+            expect(run([bspm, "run", fixture]).stdout.strip() == expected, f"link the updated {edited}")
+        expect("command:" not in run(build).stdout, "unchanged same-stem sources should skip all steps")
+
+
 def assert_generated_headers(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     for jobs in ("1", "2"):
         fixture = copy_fixture("multi-source", workspace, suffix=f"-generated-{jobs}")
@@ -1513,7 +1565,7 @@ def assert_generated_headers(bspm: Path, workspace: Path, toolchain: Toolchain) 
         header.write_text("#define CONFIG_VALUE 1\n")
         run(build)
         expect(run([bspm, "run", fixture]).stdout.strip() == "multi-source: 1", "use the generated header")
-        main = fixture / profile / ("main.obj" if toolchain.name == "msvc" else "main.o")
+        main = fixture / profile / ("main.cpp" + toolchain.object_suffix)
         stamp = main.stat().st_mtime_ns
 
         header.write_text("#define CONFIG_VALUE 222\n")
@@ -1547,8 +1599,7 @@ def assert_user_build_options(bspm: Path, workspace: Path, toolchain: Toolchain)
     result = run([bspm, "run", fixture])
     expect(result.stdout.strip() == "user-options: 42", "user build options should affect compile and discovery")
 
-    suffix = ".obj.d" if toolchain.name == "msvc" else ".o.d"
-    depfile = fixture / "build" / toolchain.profile / ("main" + suffix)
+    depfile = fixture / "build" / toolchain.profile / f"main.cpp{toolchain.object_suffix}.d"
     expect(depfile.is_file(), "each compiler should write a source dependency file")
     if toolchain.name == "msvc":
         expect("config.hpp" in depfile.read_text(encoding="utf-8-sig"), "MSVC report should include project headers")
@@ -1637,7 +1688,8 @@ def assert_public_flags(bspm: Path, workspace: Path, toolchain: Toolchain) -> No
            "removing a source should only rebuild its archive and relink")
     archive = project / "api/build" / toolchain.profile / static_library_name_for(toolchain.name, "api")
     members = run(["lib", "/list", archive] if toolchain.name == "msvc" else ["ar", "t", archive]).stdout
-    expect("obsolete" not in members and "api.o" in members, "archive should contain only current objects")
+    expect("obsolete" not in members and "api.cpp" + toolchain.object_suffix in members,
+           "archive should contain only current objects")
     expect(not commands("-j", "2"), "unchanged parallel build should run no commands")
 
 
@@ -2070,6 +2122,7 @@ def main() -> int:
         assert_git_lock_migration(bspm, workspace, toolchain)
         assert_dry_run_plans(bspm, workspace, toolchain)
         assert_shared_target_paths(bspm, workspace, toolchain)
+        assert_object_paths(bspm, workspace, toolchain, level)
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)
         assert_package_publish(bspm, workspace, toolchain, level)

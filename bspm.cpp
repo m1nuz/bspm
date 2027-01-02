@@ -1896,11 +1896,9 @@ auto object_path(const Context& context, fs::path source_path) -> fs::path {
         relative_path = source_path.filename();
     }
 
-    if (is_module_interface_extension(relative_path.extension().string())) {
-        return relative_path.string() + context.object_extension;
-    }
-
-    return relative_path.replace_extension(context.object_extension);
+    // Keep the source extension so part.cc and part.cpp own distinct objects and depfiles.
+    relative_path += context.object_extension;
+    return relative_path;
 }
 
 auto target_is_library(const Context& context) -> bool {

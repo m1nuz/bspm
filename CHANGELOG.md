@@ -27,6 +27,7 @@
 - Offline smoke coverage for registry resolution, source checkout, packaged C++ modules, public includes, compilation databases, and linking.
 
 ### Fixed
+- Kept source extensions in object and dependency filenames so `part.cc` and `part.cpp` can build together, including in published libraries.
 - Isolated the outputs and incremental state of targets sharing a source folder. Cleaning one target preserves its siblings.
 - Fixed `run` launching another program when the executable for a named or default target was missing.
 - Fixed stale GCC and Clang builds after changes to generated headers in the active build directory.

@@ -254,6 +254,14 @@ hello/build/
 
 [Targets sharing a source folder](projects.md#share-a-source-folder) each
 get a subdirectory under `build/`, such as `build/target-first/gcc-debug/`.
+
+Object files keep the source extension. For example, GCC and Clang compile
+`src/part.cc` and `src/part.cpp` to `src/part.cc.o` and `src/part.cpp.o`
+inside the profile. MSVC uses `.obj`. The next build creates the new files
+automatically. If a script reads `main.o` directly, update it to read
+`main.cpp.o` or regenerate `compile_commands.json` with `bspm compile-commands`
+and use its `output` field.
+
 Each profile keeps a `.bspm-state` file. GCC and Clang write Make
 dependency files and MSVC writes JSON with `/sourceDependencies`.
 Each source has its own `.d` report, including during parallel builds.
