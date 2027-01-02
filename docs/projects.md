@@ -10,6 +10,7 @@
 - [Share a source folder](#share-a-source-folder)
 - [Configuration syntax](#configuration-syntax)
 - [Target dependencies](#target-dependencies)
+- [Header-only targets](#header-only-targets)
 - [Public include directories](#public-include-directories)
 - [Public build flags](#public-build-flags)
 
@@ -179,6 +180,29 @@ target app app --bin -o demo --depends @fmt
 
 Declare the package in `bspm.manifest` as well. See [using packages](packages.md)
 for a complete consumer example.
+
+## Header-only targets
+
+Use `--header-only` on a `target` line in a project or package recipe.
+For a header at `libs/config/include/config.hpp`, the app can write
+`#include <config.hpp>` with this configuration.
+
+```text
+default app
+target config libs/config --header-only --public-include include
+target app app --bin --depends config
+```
+
+Supply at least one existing `--public-include` directory. Include paths,
+public compile flags and public link flags reach indirect consumers too.
+Dependencies still build in order. BSPM skips source discovery for the
+header-only target, so examples and tests in its source tree stay out of
+the build. Only consumers appear in the compilation database.
+
+The target owns no output. Omit `--bin`, `--lib`, `--shared`, `-o`,
+`--source` and `--exclude`. Cleaning it leaves files alone and running it
+reports an error. The option is unavailable on the command line and in
+`common` directives.
 
 ## Public include directories
 

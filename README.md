@@ -25,6 +25,7 @@ Install a [release binary](#install-a-release-binary) or build BSPM from
 
 - Recursive source discovery, C++ modules and partitions, and header units.
 - Executable, static library, and shared library targets with GCC, Clang, or MSVC.
+- [Header-only targets](docs/projects.md#header-only-targets) for local libraries and packages (unreleased).
 - Debug and release profiles, incremental rebuilds, and parallel compilation.
 - Optional multi-target projects with module, library, and public include dependencies.
 - Source packages from Git registries, version constraints, and reproducible lockfiles.

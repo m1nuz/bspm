@@ -6,6 +6,7 @@
 
 - [Add a package to a folder project](#add-a-package-to-a-folder-project)
 - [Use packages in configured projects](#use-packages-in-configured-projects)
+- [Use a header-only package](#use-a-header-only-package)
 - [Declare requirements and version constraints](#declare-requirements-and-version-constraints)
 - [Choose a registry](#choose-a-registry)
 - [Inspect a solution without installing](#inspect-a-solution-without-installing)
@@ -84,6 +85,27 @@ bspm run app
 
 See the [registry-package example](../examples/registry-package) for a complete
 application using an exact fmt package version.
+
+## Use a header-only package
+
+The [JSON example](../examples/registry-json) requires a build of BSPM
+with [header-only targets](projects.md#header-only-targets) and a registry
+checkout containing `nlohmann-json 3.12.0#0`. BSPM 0.1.1 predates this
+syntax. From the BSPM repository, use a committed copy of that registry
+at `../bspm-registry` for the first install.
+
+```console
+bspm lock -C examples/registry-json --registry ../bspm-registry
+bspm install -C examples/registry-json --locked --registry ../bspm-registry
+bspm build examples/registry-json --locked --offline
+bspm run examples/registry-json
+```
+
+The app includes `<nlohmann/json.hpp>` and prints `registry-json: 42`.
+The manifest supplies `require nlohmann-json 3.12.0#0`. In a configured
+project add `--depends @nlohmann-json` or `--depends nlohmann-json::json`
+to the consuming target as well. An offline prebuild can record a package
+receipt without creating an empty archive.
 
 ## Declare requirements and version constraints
 

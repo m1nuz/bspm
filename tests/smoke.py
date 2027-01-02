@@ -2238,6 +2238,70 @@ def assert_offline_install(bspm: Path, workspace: Path, toolchain: Toolchain) ->
     expect(lock.read_bytes() == pinned, "cache validation must not rewrite the lock")
 
 
+def assert_header_only_package(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
+    app = create_registry_package_fixture(workspace, suffix="-headers")
+    registry = workspace / "test-registry-headers"
+    package = registry / "packages/answer/1.0.0"
+    recipe = package / "build.bspm"
+    for options, hint in (("", "--public-include"), ("--public-include missing", "missing"),
+                          ("--public-include ..", "invalid --header-only"),
+                          ("--public-include include --lib", "--header-only"),
+                          ("--public-include include -o unused", "--header-only"),
+                          ("--public-include include --source src", "--source")):
+        recipe.write_text(f"target answer . --header-only {options}\n")
+        failure = run([bspm, "package", "validate", package], expected=1)
+        expect(hint in failure.stdout, f"reject invalid header-only options: {options}")
+
+    # The fixture's source tree also contains a module. It must never be discovered.
+    link = "/DHEADER_LINK" if toolchain.name == "msvc" else "-DHEADER_LINK"
+    recipe.write_text("target answer . --header-only --public-include include "
+                      f"--public-compile-flag -DANSWER=42 --public-link-flag {link}\n")
+    run(["git", "commit", "-am", "Export only the answer headers"], cwd=registry)
+    run([bspm, "registry", "validate", registry])
+    (app / "api").mkdir()
+    (app / "api/api.hpp").write_text('#include <answer.hpp>\nconstexpr int value() { return ANSWER + answer_offset(); }\n')
+    (app / "api/ignored.cpp").write_text("#error header-only source discovery\n")
+    (app / "app/main.cpp").write_text('#include <api.hpp>\nint main() { return value() != 42; }\n')
+    (app / "bspm.build").write_text(
+        "default app\n"
+        "target api api --header-only --public-include . --depends @answer\n"
+        "target app app --bin --depends api\n"
+    )
+    run([bspm, "install"], cwd=app)
+    lock = (app / "bspm.lock").read_bytes()
+    options = ["--locked", "--offline", "-c", toolchain.bspm_selector]
+    install = [bspm, "install", "--prebuild", *options]
+    run(install, cwd=app)
+    expect("Using installed packages" in run(install, cwd=app).stdout, "reuse header-only prebuild receipt")
+    graph = run([bspm, "graph", *options], cwd=app).stdout
+    expect(graph.count("type: header-only") == 2 and "answer.cppm" not in graph, "skip header-only sources")
+    plan = run([bspm, "build", "--dry-run", *options], cwd=app).stdout
+    expect(plan.count(link) == 1, "propagate the public link flag once to the final link")
+    run([bspm, "compile-commands", *options], cwd=app)
+    entries = json.loads((app / "compile_commands.json").read_text())
+    expect(len(entries) == 1 and "-DANSWER=42" in entries[0]["command"], "export flags transitively")
+    run([bspm, "build", *options], cwd=app)
+    run([bspm, "run"], cwd=app)
+    expect(not (app / "api/build").exists(), "a local header-only target needs no build directory")
+    cache = app / ".bspm/v1"
+    outputs = [p for p in cache.rglob("*") if p.is_file() and "out" in p.relative_to(cache).parts]
+    expect([p.name for p in outputs] == ["installed.bspm"], "a header-only package produces only its receipt")
+    expect((app / "bspm.lock").read_bytes() == lock, "the offline build must preserve the lock")
+    run([bspm, "run", "api"], cwd=app, expected=1)
+    run([bspm, "clean", "api"], cwd=app)
+    run([bspm, "run"], cwd=app)
+
+    # A package with no translation units must also pass the local publisher's checks.
+    author = workspace / "headers-publisher"
+    (author / "include").mkdir(parents=True)
+    (author / "include/config.hpp").write_text("#pragma once\n")
+    (author / "bspm.manifest").write_text("format 1\npackage config\nversion 1.0.0\n")
+    (author / "build.bspm").write_text("target config . --header-only --public-include include\n")
+    pin = commit_fixture(author)
+    run([bspm, "publish", "--dry-run", "--registry", registry, "--source", "https://example.invalid/config.git",
+         "--source-revision", pin], cwd=author)
+
+
 def assert_registry_package_build(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     fixture = create_registry_package_fixture(workspace)
     install_result = run([bspm, "install", "-C", fixture])
@@ -2329,6 +2393,7 @@ def main() -> int:
         assert_object_paths(bspm, workspace, toolchain, level)
         assert_semantic_version_resolution(bspm, workspace)
         assert_package_registry_validation(bspm, workspace)
+        assert_header_only_package(bspm, workspace, toolchain)
         assert_recipe_revision(bspm, workspace, toolchain)
         assert_package_publish(bspm, workspace, toolchain, level)
 

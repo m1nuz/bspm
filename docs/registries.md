@@ -88,6 +88,14 @@ recipe itself lives in the registry. `--public-include` makes the source's
 [public build flags](projects.md#public-build-flags) with
 `--public-compile-flag` and `--public-link-flag`.
 
+For a [header-only package](projects.md#header-only-targets), export an
+existing directory inside the pinned source tree. BSPM skips upstream
+translation units, including any example programs.
+
+```text
+target json . --header-only --public-include include
+```
+
 Packages can declare transitive dependencies with `require` directives in
 `package.bspm`, using the same [constraints](packages.md#declare-requirements-and-version-constraints)
 as `bspm.manifest`. Their build targets choose which dependencies to consume with
@@ -171,7 +179,8 @@ files. Omit `--baseline` to leave the current default unchanged.
   lockfile untouched and preserves the manifest's `require` constraints.
 - Write the desired `--depends` edges in `build.bspm`. The published recipe
   retains the exact target selections and comments in that file.
-- Each target must be a library with sources inside the pinned tree.
+- Each target must be a library with sources or exported header-only
+  include directories inside the pinned tree.
   A single target is the automatic default. Use `default <target>`
   with multiple targets. Publishing checks local inputs and resolves
   metadata without downloading dependencies or running a compiler.

@@ -1,3 +1,12 @@
+## Unreleased
+
+### Added
+- [Header-only targets](docs/projects.md#header-only-targets) in projects
+  and package recipes export include paths and public flags without
+  compiling sources or creating an archive.
+- A [JSON example](docs/packages.md#use-a-header-only-package) uses
+  `nlohmann-json` 3.12.0 from a registry containing the new recipe.
+
 ## [0.1.1] - Downloadable binaries and portable starter projects
 
 Install the [Windows or Linux x86-64 binary](README.md#install-a-release-binary)

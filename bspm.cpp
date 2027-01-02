@@ -46,7 +46,7 @@
 
 namespace fs = std::filesystem;
 
-enum class Target { Bin, Lib, Shared };
+enum class Target { Bin, Lib, Shared, HeaderOnly };
 enum class Compiler { GCC, Clang, MSVC };
 enum class ModuleUnitKind { None, PrimaryInterface, Implementation, PartitionInterface, InternalPartition };
 enum class PackageResolutionMode { Inspect, UseLock, UpdateAll, UpdatePackage, ReconcileLock };
@@ -115,6 +115,7 @@ constexpr std::string_view VerboseOptTag { "-v" };
 constexpr std::string_view BinaryOptTag { "--bin" };
 constexpr std::string_view LibraryOptTag { "--lib" };
 constexpr std::string_view SharedOptTag { "--shared" };
+constexpr std::string_view HeaderOnlyOptTag { "--header-only" };
 constexpr std::string_view CompilerOptTag { "-c" };
 constexpr std::string_view OutputOptTag { "-o" };
 constexpr std::string_view LongOutputOptTag { "--output" };
@@ -289,6 +290,7 @@ struct Context {
     std::vector<CompileUnit> compile_units;
 
     Target target { Target::Bin };
+    bool target_configured { false };
 
     bool verbose { false };
     bool debug { true };
@@ -1451,6 +1453,7 @@ auto help_command(Context& context, std::string_view command) -> void {
         std::println("\t--bin\t\t\tBuild executable target");
         std::println("\t--lib\t\t\tBuild static library target");
         std::println("\t--shared\t\tBuild shared library target");
+        std::println("\t--header-only\t\tExport headers without building a library (target declarations only)");
         std::println("\t--debug\t\t\tBuild with debug flags");
         std::println("\t--release\t\tBuild with optimization flags and NDEBUG");
         std::println("\t--dry-run\t\tPrint compile/link commands without running them");
@@ -1947,7 +1950,7 @@ auto object_path(const Context& context, fs::path source_path) -> fs::path {
 }
 
 auto target_is_library(const Context& context) -> bool {
-    return context.target == Target::Lib || context.target == Target::Shared;
+    return context.target != Target::Bin;
 }
 
 auto shared_import_library_name(fs::path import_library, [[maybe_unused]] Compiler compiler) -> fs::path {
@@ -2633,6 +2636,8 @@ auto target_kind_name(Target target) -> std::string_view {
         return "lib";
     case Target::Shared:
         return "shared";
+    case Target::HeaderOnly:
+        return "header-only";
     }
 
     return "unknown";
@@ -2656,6 +2661,19 @@ auto print_named_list(std::string_view label, const std::vector<std::string>& va
     std::println("");
 }
 
+auto check_header_directories(const Context& context, const fs::path& root, const fs::path& package_root = {}) -> bool {
+    for (const auto& include : context.public_include_dirs) {
+        std::error_code ec;
+        const auto path = fs::weakly_canonical(root / include, ec);
+        if (ec || !fs::is_directory(path, ec) || (!package_root.empty()
+                && (include.has_root_path() || !path_is_within_or_equal(path, package_root)))) {
+            std::println("Error: invalid --header-only include directory '{}' in '{}'", include.string(), root.string());
+            return false;
+        }
+    }
+    return true;
+}
+
 auto prepare_build_plan(Context& context, fs::path dir) -> bool {
     dir = !dir.empty() ? dir : ".";
 
@@ -2666,6 +2684,9 @@ auto prepare_build_plan(Context& context, fs::path dir) -> bool {
     }
 
     configure_target_paths(context, search_path);
+    if (context.target == Target::HeaderOnly) {
+        return check_header_directories(context, context.source_dir);
+    }
 
     std::vector<fs::directory_entry> entries;
     if (!collect_source_entries(context, entries)) {
@@ -2712,8 +2733,14 @@ auto print_build_graph(const Context& context, std::string_view target_name = {}
         std::println("target: {}", target_name);
     }
     std::println("source: {}", context.source_dir.string());
-    std::println("build: {}", context.build_dir.string());
-    std::println("output: {}", context.output_name);
+    if (context.target == Target::HeaderOnly) {
+        for (const auto& include : context.public_include_dirs) {
+            std::println("public include: {}", target_relative_path(context, include).string());
+        }
+    } else {
+        std::println("build: {}", context.build_dir.string());
+        std::println("output: {}", context.output_name);
+    }
     std::println("type: {}", target_kind_name(context.target));
     std::println("compiler: {}", context.cpp_c);
 
@@ -3320,6 +3347,9 @@ auto build_command(Context& context, fs::path dir, bool rebuild = false) -> bool
     if (context.explain) {
         print_build_graph(context);
     }
+    if (context.target == Target::HeaderOnly) {
+        return true;
+    }
 
     std::error_code build_dir_ec;
     fs::create_directories(context.build_dir, build_dir_ec);
@@ -3648,6 +3678,9 @@ auto run_command(Context& context, fs::path dir, std::string_view target_name = 
 }
 
 auto clean_command(Context& context, fs::path dir) -> bool {
+    if (context.target == Target::HeaderOnly) {
+        return true;
+    }
     dir = !dir.empty() ? dir : ".";
 
     auto search_path = fs::absolute(dir);
@@ -4084,17 +4117,27 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
         if ((opt == LockedOptTag || opt == OfflineOptTag) && source == "command line") {
             continue;
         }
-        if (!check_option(BuildOpts, opt)) {
+        const bool header_only = opt == HeaderOnlyOptTag && source == "bspm.build target options";
+        if (!header_only && !check_option(BuildOpts, opt)) {
             std::println("Error: Invalid option '{}' in {}", opt, source);
             return false;
         }
 
-        if (opt == BinaryOptTag) {
-            context.target = Target::Bin;
-        } else if (opt == LibraryOptTag) {
-            context.target = Target::Lib;
-        } else if (opt == SharedOptTag) {
-            context.target = Target::Shared;
+        if (opt == BinaryOptTag || opt == LibraryOptTag || opt == SharedOptTag || header_only) {
+            if (context.target == Target::HeaderOnly || (header_only && context.target_configured)) {
+                std::println("Error: --header-only cannot be combined with another target kind");
+                return false;
+            }
+            if (header_only) {
+                context.target = Target::HeaderOnly;
+            } else if (opt == LibraryOptTag) {
+                context.target = Target::Lib;
+            } else if (opt == SharedOptTag) {
+                context.target = Target::Shared;
+            } else {
+                context.target = Target::Bin;
+            }
+            context.target_configured = true;
         } else if (opt == DebugOptTag) {
             context.debug = true;
         } else if (opt == ReleaseOptTag) {
@@ -4174,16 +4217,25 @@ auto apply_build_options(Context& context, std::span<const std::string_view> opt
         }
     }
 
+    if (context.target == Target::HeaderOnly && (context.output_name_configured
+            || !context.source_filters.empty() || !context.exclude_filters.empty())) {
+        std::println("Error: --header-only does not accept output names, --source or --exclude");
+        return false;
+    }
     return true;
 }
 
 auto finalize_build_context(Context& context) -> void {
+    if (context.target == Target::HeaderOnly) {
+        context.output_name.clear();
+        return;
+    }
     append_build_mode_flags(context);
     append_target_compile_flags(context);
     normalize_output_name(context);
 }
 
-auto parse_project_config(const fs::path& config_path, ProjectConfig& project) -> bool {
+auto parse_project_config(const fs::path& config_path, ProjectConfig& project, const fs::path& package_root = {}) -> bool {
     std::ifstream file { config_path };
     if (!file) {
         std::println("Error: failed to open '{}'", config_path.string());
@@ -4303,6 +4355,16 @@ auto parse_project_config(const fs::path& config_path, ProjectConfig& project) -
         }
         if (!apply_build_options(validation_context, target_views, "bspm.build target options")) {
             return false;
+        }
+        if (validation_context.target == Target::HeaderOnly) {
+            if (validation_context.public_include_dirs.empty()) {
+                std::println("Error: --header-only target '{}' requires --public-include", target.name);
+                return false;
+            }
+            if (!package_root.empty()
+                && !check_header_directories(validation_context, package_root / target.path, package_root)) {
+                return false;
+            }
         }
     }
 
@@ -5608,11 +5670,11 @@ auto check_package_recipe(const fs::path& root, const fs::path& recipe) -> bool 
 }
 
 auto read_package_interface(const PackageMetadata& metadata, const fs::path& manifest_root,
-    ProjectConfig& package_project, PackageTargetInterface& package_interface) -> bool {
+    ProjectConfig& package_project, PackageTargetInterface& package_interface, const fs::path& source_root = {}) -> bool {
     if (!check_package_recipe(manifest_root, metadata.build_manifest)) {
         return false;
     }
-    if (!parse_project_config(manifest_root / metadata.build_manifest, package_project)) {
+    if (!parse_project_config(manifest_root / metadata.build_manifest, package_project, source_root)) {
         return false;
     }
 
@@ -5663,7 +5725,7 @@ auto import_package_targets(ProjectConfig& project, const PackageMetadata& metad
     const fs::path& metadata_path, PackageTargetInterface& package_interface) -> bool {
     const auto manifest_root = metadata.build_location == "registry" ? metadata_path.parent_path() : source_root;
     ProjectConfig package_project;
-    if (!read_package_interface(metadata, manifest_root, package_project, package_interface)) {
+    if (!read_package_interface(metadata, manifest_root, package_project, package_interface, source_root)) {
         return false;
     }
     for (auto target : package_project.targets) {
@@ -6841,6 +6903,9 @@ auto create_target_context(const ProjectConfig& project, const TargetConfig& tar
     }
 
     finalize_build_context(context);
+    if (context.target == Target::HeaderOnly) {
+        return true;
+    }
     if (target.package && !project.package_cache.empty()) {
         PackageFingerprint id;
         id.add(target.name);
@@ -6864,7 +6929,9 @@ auto collect_built_target_artifacts(const Context& context) -> BuiltTargetArtifa
     artifacts.compiler = context.compiler;
     artifacts.debug = context.debug;
     artifacts.target = context.target;
-    artifacts.output_path = context.build_dir / context.output_name;
+    if (context.target != Target::HeaderOnly) {
+        artifacts.output_path = context.build_dir / context.output_name;
+    }
     artifacts.import_sys_headers = context.import_sys_headers;
     artifacts.import_std_modules = context.import_std_modules;
     artifacts.public_flags = context.public_flags;
@@ -6899,7 +6966,8 @@ auto append_unique_path(std::vector<fs::path>& paths, const fs::path& path) -> v
 }
 
 auto merge_dependency_artifacts(Context& context, const BuiltTargetArtifacts& artifacts) -> bool {
-    if (artifacts.compiler != context.compiler || artifacts.debug != context.debug) {
+    if (artifacts.target != Target::HeaderOnly && context.target != Target::HeaderOnly
+        && (artifacts.compiler != context.compiler || artifacts.debug != context.debug)) {
         std::println("Error: dependency artifacts were built with a different compiler profile");
         return false;
     }
@@ -7061,6 +7129,9 @@ auto package_receipt(const TargetArtifacts& artifacts, std::string& receipt) -> 
     std::vector<fs::path> outputs;
     for (const auto& [name, target] : artifacts) {
         static_cast<void>(name);
+        if (target.target == Target::HeaderOnly) {
+            continue;
+        }
         outputs.push_back(target.output_path);
         if (target.target == Target::Shared) {
             append_unique_path(outputs, shared_link_input_path(target));
@@ -8131,6 +8202,9 @@ auto validate_publish_inputs(const ProjectConfig& project, const TargetConfig& t
             std::println("Error: missing or invalid include directory '{}' for '{}'", path.string(), target.name);
             return false;
         }
+    }
+    if (context.target == Target::HeaderOnly) {
+        return true;
     }
     for (const auto& path : context.source_filters) {
         if (!inside(path) || !path_is_within_or_equal(target.path / path, target.path)
