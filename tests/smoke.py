@@ -329,7 +329,7 @@ def build_command(bspm: Path, toolchain: Toolchain, *args: object) -> list[objec
     return [bspm, "build", *args, "-c", toolchain.bspm_selector]
 
 
-def assert_generated_project_scaffolds(bspm: Path, workspace: Path) -> None:
+def assert_generated_project_scaffolds(bspm: Path, workspace: Path, toolchain: Toolchain) -> None:
     simple = workspace / "generated-simple"
     for name in ("generated-simple", "folder with spaces"):
         folder = workspace / name
@@ -337,17 +337,27 @@ def assert_generated_project_scaffolds(bspm: Path, workspace: Path) -> None:
         expected = f"format 1\npackage {name.replace(' ', '-')}\nversion 0.1.0\n"
         expect((folder / "bspm.manifest").read_text() == expected, "init should write a valid package identity")
         expect(not (folder / "bspm.deps").exists(), "init must create only the manifest")
-        run([bspm, "build", folder, "--dry-run"])
+        run(build_command(bspm, toolchain, folder))
+        output = run([bspm, "run", folder]).stdout
+        expect(output.splitlines() == ["Hello, world!"], f"unexpected folder starter output: {output!r}")
     expect(not (simple / "bspm.lock").exists(), "plain init should not create an unresolved lockfile")
     expect(".bspm/" in (simple / ".gitignore").read_text(), "plain init should ignore package caches")
     expect((simple / "main.cpp").is_file(), "plain init should create main.cpp")
 
     project = workspace / "generated-project"
     run([bspm, "init", project, "--project"])
+    run(build_command(bspm, toolchain), cwd=project)
+    output = run([bspm, "run"], cwd=project).stdout
+    expect(output.splitlines() == ["Hello, world!"], f"unexpected configured starter output: {output!r}")
     manifest = project / "bspm.manifest"
     expect(manifest.read_text() == "format 1\npackage generated-project\nversion 0.1.0\n", "project identity")
     manifest.write_text(manifest.read_text() + "# keep user edits\n")
-    run([bspm, "init", "--project"], cwd=project)
+    for folder, args, source in ((simple, [], simple / "main.cpp"),
+                                 (project, ["--project"], project / "app/main.cpp")):
+        edited = source.read_bytes() + b"// keep user edits\n"
+        source.write_bytes(edited)
+        run([bspm, "init", *args], cwd=folder)
+        expect(source.read_bytes() == edited, "reinitialization should preserve the source")
     expect("# keep user edits" in manifest.read_text(), "reinitialization should preserve the manifest")
     expect(not (project / "bspm.deps").exists(), "project init uses one manifest")
     empty = workspace / "empty folder"
@@ -2237,7 +2247,7 @@ def main() -> int:
         bspm = build_bspm(workspace, toolchain)
 
         assert_cli_basics(bspm, toolchain)
-        assert_generated_project_scaffolds(bspm, workspace)
+        assert_generated_project_scaffolds(bspm, workspace, toolchain)
         assert_package_input_protection(bspm, workspace)
         assert_manifest_resolution(bspm, workspace)
         assert_lock_migration(bspm, workspace)

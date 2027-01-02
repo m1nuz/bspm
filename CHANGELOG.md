@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Fixed
+- Both `bspm init` layouts now print `Hello, world!` without requiring
+  header units. Existing source files are preserved on reinitialization.
+
 ## [0.1.0] - First public preview
 
 This preview brings source packages to folder builds and configured

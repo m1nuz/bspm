@@ -177,10 +177,10 @@ std::array InitOpts {
     ProjectOptTag,
 };
 
-constexpr char DefaultMain[] = R"(import <print>;
+constexpr char DefaultMain[] = R"(#include <iostream>
 
-int main(int argc, char** argv) {
-    std::println("Hello, world!");
+int main() {
+    std::cout << "Hello, world!\n";
     return 0;
 }
 )";

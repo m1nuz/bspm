@@ -75,14 +75,13 @@ bspm build hello
 bspm run hello
 ```
 
-The generated program prints `Hello, world!`. It uses `import <print>;`, so
-your compiler and standard library need header-unit support. Builds default
-to GCC and debug mode; select another compiler with `-c clang++` or `-c msvc`.
+The generated program prints `Hello, world!` using `#include <iostream>`.
+Both starter layouts build without header units. Builds default to GCC
+and debug mode. Select another compiler with `bspm build hello -c clang++`
+or `bspm build hello -c msvc`.
 
-If Clang reports a header-unit error in the Windows SDK's `wchar.h`,
-replace `import <print>;` with `#include <print>` in the generated source
-and rebuild. See [module support](docs/usage.md#use-c-modules) and the
-[release notes](CHANGELOG.md) for known limitations.
+Running `init` again preserves your source. For projects created by 0.1.0
+that import `<print>`, see the [Windows Clang workaround](docs/usage.md#use-c-modules).
 
 `init` creates the source file, a manifest with the folder name and version `0.1.0`, and ignore rules:
 
@@ -154,7 +153,8 @@ python tests/smoke.py --toolchain msvc --level full
 
 The runner builds `bspm` in a temporary workspace. `--toolchain` accepts `gcc`,
 `clang`, or `msvc`; `--level` accepts `core` or `full`. Defaults are `gcc` and
-`full`. Core checks exercise publishing in a temporary registry. Full checks
+`full`. Core checks build and run both `init` layouts with the selected
+compiler and exercise publishing in a temporary registry. Full checks
 also commit the fixture, validate it against local Git sources and run an
 offline consumer. The [CI workflow](.github/workflows/smoke.yml) runs full
 coverage on Windows. On Ubuntu, GCC and Clang run core checks plus the
